@@ -34,7 +34,7 @@ class CashCloseService
     /** FR-15.1: auto-computed summary for a technician and date. */
     public function summary(User $technician, string $date): array
     {
-        $tenant = Tenant::findOrFail($technician->tenant_id);
+        $tenant = Tenant::cached($technician->tenant_id);
         $existing = CashClose::where('technician_id', $technician->id)->whereDate('close_date', $date)
             ->with(['deposits', 'verifier:id,name'])->first();
 
@@ -92,7 +92,7 @@ class CashCloseService
     /** FR-15.2 (technician) / FR-15.4 force-close (admin). */
     public function submit(User $technician, string $date, int $amountConfirmed, ?string $remarks, User $by): CashClose
     {
-        $tenant = Tenant::findOrFail($technician->tenant_id);
+        $tenant = Tenant::cached($technician->tenant_id);
         $today = now($tenant->timezone)->toDateString();
         $force = $by->id !== $technician->id;
 
@@ -298,7 +298,11 @@ class CashCloseService
     {
         $close->total_deposited = (int) $close->deposits()->sum('amount');
         $close->closing_balance = $close->expected_in_hand + $close->discrepancy_amount - $close->total_deposited;
-        if ($close->status === 'verified' && $close->closing_balance <= 0) {
+        // Settled: nothing left to take in, or a later close already carries the balance (it is taken in there).
+        $carried = CashClose::where('technician_id', $close->technician_id)->where('id', '!=', $close->id)
+            ->where(fn ($q) => $q->where('close_date', '>', $close->close_date)->orWhere(fn ($w) => $w->where('close_date', $close->close_date)->where('id', '>', $close->id)))
+            ->exists();
+        if ($close->status === 'verified' && ($close->closing_balance <= 0 || $carried)) {
             $close->status = 'closed';
         }
         $close->save();

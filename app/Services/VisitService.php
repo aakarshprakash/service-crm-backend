@@ -53,7 +53,7 @@ class VisitService
             if ($job->needs_resume_approval) {
                 throw ValidationException::withMessages(['job' => 'This job was left '.str_replace('_', ' ', $job->status->value).'. Ask the office to approve it before the next visit.']);
             }
-            $tenant = Tenant::findOrFail($job->tenant_id);
+            $tenant = Tenant::cached($job->tenant_id);
             if ($tenant->setting('jobs.require_punch_in', true) && User::whereKey($technician->id)->value('punch_status') !== 'in') {
                 throw ValidationException::withMessages(['punch' => 'Punch in before you start a service.']);
             }
@@ -398,7 +398,7 @@ class VisitService
                 $collect = 0;
             }
 
-            if ($status === 'completed' && Tenant::findOrFail($visit->tenant_id)->setting('jobs.require_signature', false)
+            if ($status === 'completed' && Tenant::cached($visit->tenant_id)->setting('jobs.require_signature', false)
                 && ! JobImage::where('job_visit_id', $visit->id)->where('type', 'signature')->exists()) {
                 throw ValidationException::withMessages(['signature' => 'Take the customer\'s signature before completing the visit.']);
             }
@@ -441,7 +441,9 @@ class VisitService
             $newBill = ! Invoice::where('job_id', $job->id)->exists();
             // The technician's choice goes in when the bill is made, so it is numbered in the right series.
             $choice = $newBill && $status !== 'cancelled' && isset($data['is_gst']) ? (bool) $data['is_gst'] : null;
-            $invoice = $this->invoices->syncForJob($job, $choice);
+            // GST inclusive / exclusive works the same way: chosen once, with the new bill.
+            $style = $newBill && $status !== 'cancelled' && isset($data['prices_include_gst']) ? (bool) $data['prices_include_gst'] : null;
+            $invoice = $this->invoices->syncForJob($job, $choice, $style);
             if ($invoice && $newBill && $status !== 'cancelled' && isset($data['is_gst'])) {
                 $invoice = $this->invoices->changeBillType($invoice, (bool) $data['is_gst']);
             }
