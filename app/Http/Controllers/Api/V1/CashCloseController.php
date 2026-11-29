@@ -81,8 +81,14 @@ class CashCloseController extends Controller
             abort(404);
         }
         $summary = $this->cash->summary($close->technician, $close->close_date->toDateString());
+        // Cash is taken in against the technician's latest close, which carries everything before it.
+        $latest = CashClose::where('technician_id', $close->technician_id)->orderByDesc('close_date')->orderByDesc('id')->first(['id', 'close_date', 'status']);
 
-        return $this->ok(['close' => $close, 'payments' => $summary['payments']]);
+        return $this->ok(['close' => $close->toArray() + [
+            'is_latest' => $latest?->id === $close->id,
+            'latest_close_date' => $latest?->close_date?->toDateString(),
+            'latest_waiting' => $latest?->status === 'submitted',
+        ], 'payments' => $summary['payments']]);
     }
 
     /** FR-15.3 verify + discrepancy. */
