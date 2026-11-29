@@ -204,6 +204,27 @@ class BrandSpareTest extends TestCase
         $this->getJson('/api/v1/spares/imports')->assertOk()->assertJsonPath('data.0.added', 5)->assertJsonPath('data.0.user.name', $this->admin->name);
     }
 
+    public function test_the_register_filters_by_linked_job_and_its_customer(): void
+    {
+        $priya = $this->makeCustomer($this->tenant, ['name' => 'Priya Nair', 'phone' => '9876543210']);
+        $other = $this->makeCustomer($this->tenant, ['name' => 'Other Person', 'phone' => '9000000001']);
+        $this->makeJob($this->tenant, $priya, null, ['crm_call_id' => '11112222333344']);
+        $this->makeJob($this->tenant, $other, null, ['crm_call_id' => '11112222333355']);
+        $this->actingAsUser($this->admin);
+        $this->importTracking();
+        $materials = fn (string $query) => collect($this->getJson('/api/v1/spares?'.$query)->assertOk()->json('data'))->pluck('material_code')->sort()->values()->all();
+
+        // Two parts have an EX CRM ID that matches a job; the other three don't.
+        $this->assertSame(['GSTEST0001', 'GSTEST0002'], $materials('linked=yes'));
+        $this->assertSame(['GSTEST0003', 'GSTEST0004', 'GSTEST0005'], $materials('linked=no'));
+        // One customer's parts, through the job linked to them.
+        $this->assertSame(['GSTEST0001'], $materials("customer_id={$priya->id}"));
+        // Search finds the linked customer by name or phone, though the sheet spelled the name differently.
+        $this->assertSame(['GSTEST0001'], $materials('search=Priya'));
+        $this->assertSame(['GSTEST0002'], $materials('search=9000000001'));
+        $this->getJson('/api/v1/spares?linked=maybe')->assertStatus(422);
+    }
+
     public function test_uploading_again_updates_from_filled_cells_and_never_clears(): void
     {
         $this->actingAsUser($this->admin);

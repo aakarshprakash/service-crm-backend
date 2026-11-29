@@ -12,12 +12,14 @@ use Illuminate\Database\Eloquent\Builder;
 class SpareQuery
 {
     /** The filter names a request may carry. */
-    public const KEYS = ['status', 'group', 'path', 'coverage', 'attention', 'search', 'from', 'to', 'ticket', 'rma'];
+    public const KEYS = ['status', 'group', 'path', 'coverage', 'attention', 'search', 'from', 'to', 'ticket', 'rma', 'linked', 'customer_id'];
 
     /**
      * @param  array<string, mixed>  $f  status (one or comma separated), group (pending|done), path (warranty|ow),
      *                                  coverage, attention (mismatch|company_pending), search, from, to, ticket,
-     *                                  rma (missing|added: whether the RMA / challan number is in)
+     *                                  rma (missing|added: whether the RMA / challan number is in),
+     *                                  linked (yes|no: whether its EX CRM ID matches a job, so the customer is known),
+     *                                  customer_id (parts whose linked job is for this customer)
      */
     public static function apply(array $f, bool $withStatus = true): Builder
     {
@@ -42,11 +44,16 @@ class SpareQuery
             ->when(! empty($f['ticket']), fn ($q) => $q->where('ticket_no', $f['ticket']))
             ->when(($f['rma'] ?? null) === 'missing', fn ($q) => $q->whereNull('rma_no'))
             ->when(($f['rma'] ?? null) === 'added', fn ($q) => $q->whereNotNull('rma_no'))
+            // Linked: a job has this part's EX CRM ID as its External CRM call ID, so its customer is known.
+            ->when(($f['linked'] ?? null) === 'yes', fn ($q) => $q->whereHas('job'))
+            ->when(($f['linked'] ?? null) === 'no', fn ($q) => $q->whereDoesntHave('job'))
+            ->when(! empty($f['customer_id']), fn ($q) => $q->whereHas('job', fn ($j) => $j->where('customer_id', (int) $f['customer_id'])))
             ->when($search !== '', fn ($q) => $q->where(fn ($w) => $w
                 ->where('billing_doc', 'like', $like)->orWhere('material_code', 'like', $like)->orWhere('description', 'like', $like)
                 ->orWhere('ticket_no', 'like', $like)->orWhere('customer_name', 'like', $like)->orWhere('inspection_no', 'like', $like)
                 ->orWhere('rma_no', 'like', $like)->orWhere('lr_number', 'like', $like)->orWhere('po_number', 'like', $like)
-                ->orWhere('delivery_no', 'like', $like)->orWhere('ow_bill_no', 'like', $like)));
+                ->orWhere('delivery_no', 'like', $like)->orWhere('ow_bill_no', 'like', $like)
+                ->orWhereHas('job.customer', fn ($c) => $c->where('name', 'like', $like)->orWhere('phone', 'like', $like))));
     }
 
     /** Validation rules for these filters, under a prefix ("filter." for bulk, "" for a list request). */
@@ -63,6 +70,8 @@ class SpareQuery
             "{$prefix}to" => ['nullable', 'date'],
             "{$prefix}ticket" => ['nullable', 'string', 'max:40'],
             "{$prefix}rma" => ['nullable', 'in:missing,added'],
+            "{$prefix}linked" => ['nullable', 'in:yes,no'],
+            "{$prefix}customer_id" => ['nullable', 'integer'],
         ];
     }
 }
