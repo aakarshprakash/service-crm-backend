@@ -8,6 +8,7 @@ use App\Models\CustomerProduct;
 use App\Models\JobVisit;
 use App\Models\ServiceJob;
 use App\Models\User;
+use App\Services\EnquiryService;
 use App\Services\JobService;
 use App\Services\Reports\LocationAnalysis;
 use App\Support\Money;
@@ -121,7 +122,12 @@ class JobController extends Controller
         if ($autoAssign) {
             unset($data['assigned_technician_id']);
         }
+        // Booked from an enquiry: that enquiry is converted to this job.
+        $enquiryId = $request->validate(['enquiry_id' => ['nullable', 'integer', Rule::exists('enquiries', 'id')->where('tenant_id', app(TenantContext::class)->id())]])['enquiry_id'] ?? null;
         $job = $this->jobs->create($data, $request->user());
+        if ($enquiryId) {
+            app(EnquiryService::class)->jobCreated((int) $enquiryId, $job, $request->user());
+        }
 
         $message = "Job {$job->crm_call_id} created.";
         $meta = [];
@@ -224,8 +230,19 @@ class JobController extends Controller
         if ($job->status->isFinal()) {
             throw ValidationException::withMessages(['status' => 'Closed jobs cannot be edited.']);
         }
-        $data = $request->validate(collect($this->rules())->except(['customer_id', 'assigned_technician_id', 'crm_call_id', 'auto_assign'])
-            ->map(fn ($rules) => array_map(fn ($r) => $r === 'required' ? 'sometimes' : $r, $rules))->all());
+        $rules = collect($this->rules())->except(['customer_id', 'assigned_technician_id', 'crm_call_id', 'auto_assign'])
+            ->map(fn ($rules) => array_map(fn ($r) => $r === 'required' ? 'sometimes' : $r, $rules))->all();
+        // The CRM call ID can be corrected (e.g. the brand's number arrived after the job was logged). It is the
+        // job's number, so it can't be emptied, and no other job in the company may already use it.
+        $rules['crm_call_id'] = ['sometimes', 'required', 'string', 'max:50',
+            Rule::unique('service_jobs', 'crm_call_id')->where('tenant_id', app(TenantContext::class)->id())->ignore($job->id)];
+        $data = $request->validate($rules, [
+            'crm_call_id.required' => 'Enter the CRM call ID: it is the job’s number.',
+            'crm_call_id.unique' => 'Another job already has this CRM call ID.',
+        ]);
+        if (isset($data['crm_call_id'])) {
+            $data['crm_call_id'] = trim($data['crm_call_id']);
+        }
         $data['customer_id'] = $job->customer_id;
         $this->assertProductBelongsToCustomer($data);
         unset($data['customer_id']);
