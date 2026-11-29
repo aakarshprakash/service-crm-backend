@@ -49,4 +49,20 @@ class JobCrmSearchTest extends TestCase
 
         $this->assertSame([], $this->found('99999'));
     }
+    public function test_the_crm_call_id_can_be_corrected_on_an_open_job(): void
+    {
+        $job = $this->makeJob($this->tenant, $this->makeCustomer($this->tenant, ['phone' => '9811100003']), null, ['crm_call_id' => 'SC-2611-00071']);
+        $this->makeJob($this->tenant, $this->makeCustomer($this->tenant, ['phone' => '9811100004']), null, ['crm_call_id' => 'LG-555']);
+
+        $this->patchJson("/api/v1/jobs/{$job->id}", ['crm_call_id' => '  LG-SR/2611-4587 '])->assertOk()->assertJsonPath('data.crm_call_id', 'LG-SR/2611-4587');
+        $this->assertSame([$job->id], $this->found('4587'));
+
+        // Its own number again is fine; another job's number, or an empty one, is not.
+        $this->patchJson("/api/v1/jobs/{$job->id}", ['crm_call_id' => 'LG-SR/2611-4587'])->assertOk();
+        $this->patchJson("/api/v1/jobs/{$job->id}", ['crm_call_id' => 'LG-555'])->assertStatus(422)->assertJsonValidationErrors('crm_call_id');
+        $this->patchJson("/api/v1/jobs/{$job->id}", ['crm_call_id' => ''])->assertStatus(422)->assertJsonValidationErrors('crm_call_id');
+
+        // Editing other details leaves it as it was.
+        $this->patchJson("/api/v1/jobs/{$job->id}", ['priority' => 'high'])->assertOk()->assertJsonPath('data.crm_call_id', 'LG-SR/2611-4587');
+    }
 }
