@@ -24,7 +24,7 @@ class WalkInBillService
     public function __construct(private InventoryService $inventory, private PaymentService $payments, private InvoiceService $invoices) {}
 
     /**
-     * @param  array{customer_id?: int|null, customer?: array{name: string, phone: string}|null, branch_id?: int|null,
+     * @param  array{customer_id?: int|null, customer?: array{name: string, phone: string, address?: string|null, city?: string|null, pincode?: string|null, state?: string|null, gstin?: string|null}|null, branch_id?: int|null,
      *               items: list<array{type: string, item_id?: int|null, description?: string|null, quantity: float, unit_price?: int|null}>,
      *               discount?: int|null, notes?: string|null, payment_method?: string|null, amount_paid?: int|null, reference_no?: string|null}  $data
      */
@@ -135,7 +135,21 @@ class WalkInBillService
         if (! $c || empty($c['name']) || empty($c['phone'])) {
             throw ValidationException::withMessages(['customer' => 'Choose a customer or enter a name and phone number.']);
         }
+        $details = array_filter(
+            array_intersect_key($c, array_flip(['address', 'city', 'pincode', 'state', 'gstin'])),
+            fn ($v) => $v !== null && $v !== '',
+        );
         // Reuse the record when this phone is already a customer, instead of creating a duplicate.
-        return Customer::where('phone', $c['phone'])->first() ?? Customer::create(['name' => $c['name'], 'phone' => $c['phone']]);
+        $existing = Customer::where('phone', $c['phone'])->first();
+        if (! $existing) {
+            return Customer::create(['name' => $c['name'], 'phone' => $c['phone']] + $details);
+        }
+        // Typed details only fill what the record is missing; they never overwrite what is on file.
+        $missing = array_filter($details, fn ($v, $k) => blank($existing->{$k}), ARRAY_FILTER_USE_BOTH);
+        if ($missing) {
+            $existing->update($missing);
+        }
+
+        return $existing;
     }
 }

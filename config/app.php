@@ -15,6 +15,9 @@ return [
 
     'name' => env('APP_NAME', 'Laravel'),
 
+    // Server errors are emailed here (see App\Support\ErrorAlert). Empty: no alerts.
+    'error_alert_email' => env('ERROR_ALERT_EMAIL'),
+
     // Product version (web app, API and mobile app are released together).
     'version' => '2.2.0',
     // Oldest mobile app version the API still supports; older apps are asked to update.

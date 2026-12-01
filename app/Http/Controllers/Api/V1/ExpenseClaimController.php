@@ -11,6 +11,7 @@ use App\Services\ExpenseClaimService;
 use App\Support\TenantContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -115,6 +116,27 @@ class ExpenseClaimController extends Controller
         $claim = $this->claims->approve(ExpenseClaim::findOrFail($id), $request->user(), $data['payment_method'] ?? null, $data['note'] ?? null);
 
         return $this->ok($claim->load(['user:id,name', 'category:id,name', 'decider:id,name']), 'Expense approved and booked.');
+    }
+
+    /** Approve several pending claims at once (one staff member's group). All are booked, or none if one fails. */
+    public function approveGroup(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'ids' => ['required', 'array', 'min:1', 'max:100'],
+            'ids.*' => ['integer', 'distinct'],
+            'payment_method' => ['nullable', Rule::in(Expense::METHODS)],
+            'note' => ['nullable', 'string', 'max:300'],
+        ], ['ids.required' => 'Select the claims to approve.']);
+        $claims = ExpenseClaim::whereIn('id', $data['ids'])->get();
+        if ($claims->count() !== count($data['ids'])) {
+            throw ValidationException::withMessages(['ids' => 'Some of these claims no longer exist. Refresh the page and try again.']);
+        }
+        DB::transaction(fn () => $claims->each(
+            fn (ExpenseClaim $c) => $this->claims->approve($c, $request->user(), $data['payment_method'] ?? null, $data['note'] ?? null)
+        ));
+        $n = $claims->count();
+
+        return $this->ok(['approved' => $n], $n === 1 ? 'Expense approved and booked.' : "{$n} expenses approved and booked.");
     }
 
     public function reject(Request $request, int $id): JsonResponse

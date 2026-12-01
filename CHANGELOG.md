@@ -42,6 +42,8 @@
 ### Fixed
 - **Duplicate saves.** A save that failed to send its notification (e.g. a missing `notification_logs` table) returned 500 after the record was stored, so users pressed Save again and made copies. Customer and staff notifications are now best effort (logged, never fail the save); OTP still fails loudly.
 - **Save once on slow networks.** Signed-in `POST` requests may carry an `Idempotency-Key` header. A repeat with the same key from the same user replays the first successful answer for 24 hours (header `Idempotent-Replayed: true`); one that arrives while the first is still running gets 409 `save_in_progress`. Failed answers are not kept, so a corrected save can be sent again. CORS allows the header.
+- **Database check.** `php artisan app:db-check` lists any table the migrations create, or column a model saves, that the database lacks (`migrate` cannot see a table dropped after its migration ran). Run it after every deploy or database copy.
+- **Error alerts by email.** Set `ERROR_ALERT_EMAIL` (and the platform `MAIL_*` account) and every server error is emailed there, the same error at most once per 15 minutes.
 - Technicians could read purchase cost (`avg_unit_cost`) and `stock_value` from `GET /inventory/stock`; both are now returned to office roles only.
 - 8 MB+ camera photos were rejected with "The image field must not be greater than 8192 kilobytes."
 

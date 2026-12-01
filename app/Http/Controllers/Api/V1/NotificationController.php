@@ -29,6 +29,20 @@ class NotificationController extends Controller
         return $this->ok(null, 'Marked as read.');
     }
 
+    /**
+     * Remove the user's own bell notifications: the given ids, or all of them. Only in-app rows go;
+     * SMS / WhatsApp / push delivery logs stay for Settings → Notification logs.
+     */
+    public function clear(Request $request): JsonResponse
+    {
+        $data = $request->validate(['ids' => ['nullable', 'array', 'max:200'], 'ids.*' => ['integer']]);
+        $removed = NotificationLog::where('user_id', $request->user()->id)->where('channel', 'in_app')
+            ->when(! empty($data['ids']), fn ($q) => $q->whereIn('id', $data['ids']))
+            ->delete();
+
+        return $this->ok(['cleared' => $removed], 'Notifications cleared.');
+    }
+
     /** FR-12.3 delivery logs per tenant (SMS / WhatsApp / push). */
     public function logs(Request $request): JsonResponse
     {

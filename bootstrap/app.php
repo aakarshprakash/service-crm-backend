@@ -2,6 +2,7 @@
 
 use App\Http\Middleware\EnsurePasswordChanged;
 use App\Http\Middleware\Idempotent;
+use App\Support\ErrorAlert;
 use App\Http\Middleware\ForceHttps;
 use App\Http\Middleware\ResolveTenant;
 use App\Http\Middleware\SecurityHeaders;
@@ -36,6 +37,7 @@ return Application::configure(basePath: dirname(__DIR__))
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         $exceptions->shouldRenderJsonWhen(fn (Request $request) => $request->is('api/*') || $request->expectsJson());
+        $exceptions->reportable(fn (Throwable $e) => ErrorAlert::send($e));
 
         // Consistent error envelope: { message, errors } with proper status codes.
         $exceptions->render(function (ValidationException $e, Request $request) {
