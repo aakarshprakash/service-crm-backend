@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Rules\Gstin;
 use App\Services\WalkInBillService;
 use App\Support\TenantContext;
 use Illuminate\Http\JsonResponse;
@@ -24,6 +25,12 @@ class WalkInBillController extends Controller
             'customer' => ['nullable', 'array'],
             'customer.name' => ['required_without:customer_id', 'nullable', 'string', 'max:150'],
             'customer.phone' => ['required_without:customer_id', 'nullable', 'string', 'regex:/^\+?[0-9]{10,15}$/'],
+            // Optional details for a new customer, as on the customer form (CustomerController::rules).
+            'customer.address' => ['nullable', 'string', 'max:500'],
+            'customer.city' => ['nullable', 'string', 'max:100'],
+            'customer.pincode' => ['nullable', 'string', 'max:12'],
+            'customer.state' => ['nullable', 'string', 'max:100'],
+            'customer.gstin' => ['nullable', 'string', new Gstin($request->input('customer.state'))],
             'branch_id' => ['nullable', 'integer', $exists('branches')],
             'items' => ['required', 'array', 'min:1', 'max:50'],
             'items.*.type' => ['required', Rule::in(['service', 'part'])],

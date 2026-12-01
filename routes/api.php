@@ -290,6 +290,7 @@ Route::prefix('v1')->group(function () {
             Route::delete('incomes/{id}', [IncomeController::class, 'destroy'])->whereNumber('id');
             Route::get('expense-claims', [ExpenseClaimController::class, 'index']);
             Route::post('expense-claims/{id}/approve', [ExpenseClaimController::class, 'approve'])->whereNumber('id');
+            Route::post('expense-claims/approve-group', [ExpenseClaimController::class, 'approveGroup']);
             Route::post('expense-claims/{id}/reject', [ExpenseClaimController::class, 'reject'])->whereNumber('id');
         });
         Route::middleware('can:accounts.view')->group(function () {
@@ -438,6 +439,7 @@ Route::prefix('v1')->group(function () {
         // Notifications (§5.12)
         Route::get('notifications', [NotificationController::class, 'mine']);
         Route::post('notifications/read', [NotificationController::class, 'markRead']);
+        Route::post('notifications/clear', [NotificationController::class, 'clear']);
         Route::get('notifications/logs', [NotificationController::class, 'logs'])->middleware('can:notifications.logs');
 
         // Settings & audit

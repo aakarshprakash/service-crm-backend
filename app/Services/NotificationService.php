@@ -23,6 +23,8 @@ class NotificationService
         'job_created' => 'Dear {customer_name}, your service request {call_id} has been registered with {company}. We will contact you shortly.',
         'technician_assigned' => 'Dear {customer_name}, technician {technician_name} ({technician_phone}) has been assigned to your request {call_id}. Scheduled: {scheduled_at}.',
         'job_completed' => 'Dear {customer_name}, your service request {call_id} is completed. Invoice {invoice_number}: {amount}, balance {balance}. {pay_link}',
+        // Warranty / free service: no bill was made, so no invoice number or ₹0 amount is quoted.
+        'job_completed_no_charge' => 'Dear {customer_name}, your service request {call_id} is completed. There is nothing to pay. Thank you - {company}.',
         'payment_link' => 'Dear {customer_name}, please pay {balance} for invoice {invoice_number} ({company}): {pay_link}',
         'payment_received' => 'Dear {customer_name}, we received {amount} for invoice {invoice_number}. Receipt {receipt_number}. Thank you - {company}.',
         'followup_reminder' => 'Dear {customer_name}, a follow-up service {call_id} is scheduled on {scheduled_at}. - {company}',
@@ -30,7 +32,7 @@ class NotificationService
         'otp' => '{otp} is your {company} verification code. It expires in 5 minutes. Do not share it with anyone.',
     ];
 
-    public const EVENTS = ['job_created', 'technician_assigned', 'job_completed', 'payment_link', 'payment_received', 'followup_reminder', 'location_request'];
+    public const EVENTS = ['job_created', 'technician_assigned', 'job_completed', 'job_completed_no_charge', 'payment_link', 'payment_received', 'followup_reminder', 'location_request'];
 
     /** Customer SMS / WhatsApp for a job event (FR-12.2). */
     public function notifyCustomer(ServiceJob $job, string $event, array $vars = []): void
@@ -85,6 +87,7 @@ class NotificationService
         'job_created' => 'Service request {call_id} registered',
         'technician_assigned' => 'Technician assigned for {call_id}',
         'job_completed' => 'Service {call_id} completed',
+        'job_completed_no_charge' => 'Service {call_id} completed',
         'payment_link' => 'Payment due for invoice {invoice_number}',
         'payment_received' => 'Payment received – thank you',
         'followup_reminder' => 'Follow-up service {call_id} scheduled',

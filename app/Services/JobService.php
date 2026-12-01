@@ -285,6 +285,7 @@ class JobService
         if ($job->status !== $to && ! $job->status->canTransitionTo($to)) {
             throw ValidationException::withMessages(['status' => "Cannot move a job from {$job->status->value} to {$to->value}."]);
         }
+        $changed = $job->status !== $to;
         if ($to === JobStatus::PartPending) {
             $job->part_pending_at ??= now();
         } elseif ($job->status === JobStatus::PartPending) {
@@ -300,6 +301,33 @@ class JobService
         }
         $job->save();
         $this->history($job, $to, $userId, $remarks);
+        if ($changed) {
+            DB::afterCommit(fn () => $this->notifyOffice($job, $to, $userId));
+        }
+    }
+
+    /**
+     * The office's bell on the web: a technician started, left pending, put on hold for a part or completed a job.
+     * Cancellation requests have their own notice (requestCancel); the person who made the change isn't told.
+     */
+    private function notifyOffice(ServiceJob $job, JobStatus $to, ?int $userId): void
+    {
+        $title = match ($to) {
+            JobStatus::InProgress => 'Service started',
+            JobStatus::Pending => 'Visit closed – job still pending',
+            JobStatus::PartPending => 'Job waiting for a part',
+            JobStatus::Completed => 'Job completed',
+            default => null,
+        };
+        if (! $title) {
+            return;
+        }
+        $job->loadMissing('customer');
+        $by = $userId ? User::inTenant($job->tenant_id)->find($userId)?->name : null;
+        $message = $job->crm_call_id.($job->customer ? ' · '.$job->customer->name : '').($by ? " · by {$by}" : '');
+        User::inTenant($job->tenant_id)->whereIn('role', config('permissions')['jobs.manage'])->where('status', 'active')
+            ->when($userId, fn ($q) => $q->whereKeyNot($userId))->get()
+            ->each(fn (User $u) => $this->notifications->notifyUser($u, 'job_status', $title, $message, ['job_id' => $job->id, 'status' => $to->value]));
     }
 
     public function history(ServiceJob $job, JobStatus $status, ?int $userId, ?string $remarks): void

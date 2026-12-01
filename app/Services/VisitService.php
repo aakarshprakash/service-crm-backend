@@ -479,6 +479,12 @@ class VisitService
         if ($job->status !== JobStatus::Completed) {
             return;
         }
+        // Warranty or free service: nothing was billed, so don't quote an invoice of ₹0.
+        if (! $invoice || (int) $invoice->total_amount === 0) {
+            $this->notifications->notifyCustomer($job, 'job_completed_no_charge');
+
+            return;
+        }
         $currency = Tenant::whereKey($job->tenant_id)->value('currency') ?? 'INR';
         $link = $invoice && $invoice->balance_amount > 0 && Tenant::find($job->tenant_id)?->onlinePaymentsEnabled()
             ? 'Pay online: '.$this->invoices->payLink($invoice)
