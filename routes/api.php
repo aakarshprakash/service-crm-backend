@@ -80,7 +80,7 @@ Route::prefix('v1')->group(function () {
     });
 
     // ---- Authenticated ------------------------------------------------------
-    Route::middleware(['auth:sanctum', 'tenant', 'password.current', 'throttle:api'])->group(function () {
+    Route::middleware(['auth:sanctum', 'tenant', 'password.current', 'throttle:api', 'idempotent'])->group(function () {
 
         Route::prefix('auth')->group(function () {
             Route::get('me', [AuthController::class, 'me']);
