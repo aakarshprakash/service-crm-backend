@@ -11,6 +11,7 @@ use App\Models\ServiceJob;
 use App\Models\Tenant;
 use App\Models\User;
 use App\Support\TenantContext;
+use Throwable;
 
 /**
  * Event notifications (§5.12). Every message is written to notification_logs
@@ -50,7 +51,7 @@ class NotificationService
             'scheduled_at' => $job->scheduled_at?->timezone($tenant->timezone)->format('d M Y, h:i A') ?? 'to be confirmed',
         ], $vars);
 
-        $this->sendToCustomer($tenant, $customer, $event, $vars, ['job_id' => $job->id]);
+        $this->bestEffort(fn () => $this->sendToCustomer($tenant, $customer, $event, $vars, ['job_id' => $job->id]));
     }
 
     /** Customer message about an invoice: via its job, or directly for a walk-in bill (no job). */
@@ -76,7 +77,7 @@ class NotificationService
             'scheduled_at' => '-',
         ], $vars);
 
-        $this->sendToCustomer($tenant, $customer, $event, $vars, ['invoice_id' => $invoice->id]);
+        $this->bestEffort(fn () => $this->sendToCustomer($tenant, $customer, $event, $vars, ['invoice_id' => $invoice->id]));
     }
 
     /** Email subject per event (the body is the same text as the SMS template). */
@@ -129,6 +130,11 @@ class NotificationService
 
     /** Staff in-app notification, plus FCM push for users with registered devices (FR-12.1). */
     public function notifyUser(User $user, string $type, string $title, string $message, array $data = []): void
+    {
+        $this->bestEffort(fn () => $this->sendToUser($user, $type, $title, $message, $data));
+    }
+
+    private function sendToUser(User $user, string $type, string $title, string $message, array $data): void
     {
         $tenantId = $user->tenant_id;
         NotificationLog::create([
@@ -199,6 +205,19 @@ class NotificationService
         }
 
         return trim(preg_replace('/\{[a-z_]+\}/', '', strtr($body, $replacements)));
+    }
+
+    /**
+     * Notifications go out after the record is already saved: a failure here must not turn that save
+     * into an error, or the user presses Save again and creates a duplicate.
+     */
+    private function bestEffort(callable $send): void
+    {
+        try {
+            $send();
+        } catch (Throwable $e) {
+            report($e);
+        }
     }
 
     private function queue(?int $tenantId, array $attributes): void

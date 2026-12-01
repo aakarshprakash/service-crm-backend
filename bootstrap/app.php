@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Middleware\EnsurePasswordChanged;
+use App\Http\Middleware\Idempotent;
 use App\Http\Middleware\ForceHttps;
 use App\Http\Middleware\ResolveTenant;
 use App\Http\Middleware\SecurityHeaders;
@@ -28,7 +29,7 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->statefulApi();
         $middleware->prepend(ForceHttps::class);
         $middleware->append(SecurityHeaders::class);
-        $middleware->alias(['tenant' => ResolveTenant::class, 'password.current' => EnsurePasswordChanged::class]);
+        $middleware->alias(['tenant' => ResolveTenant::class, 'password.current' => EnsurePasswordChanged::class, 'idempotent' => Idempotent::class]);
         $middleware->trustProxies(at: env('TRUSTED_PROXIES', '127.0.0.1'));
         $middleware->encryptCookies(except: []);
         $middleware->validateCsrfTokens(except: ['api/v1/payments/webhook/*']);

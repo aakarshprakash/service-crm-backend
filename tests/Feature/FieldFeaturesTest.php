@@ -217,4 +217,24 @@ class FieldFeaturesTest extends TestCase
             'labour_charge' => 50000, 'payment_method' => 'upi', 'amount_collected' => 50000,
         ])->assertOk()->assertJsonPath('data.payment.method', 'upi');
     }
+
+    public function test_failed_notification_does_not_fail_the_save(): void
+    {
+        // UAT 2026-12-01: notification_logs was missing, so saves returned 500 after saving and users re-submitted.
+        ['tenant' => $tenant, 'tech' => $tech, 'job' => $job, 'category' => $category] = $this->setUpField();
+        $failures = 0;
+        NotificationLog::creating(function () use (&$failures) {
+            $failures++;
+            throw new \RuntimeException('notification_logs is missing');
+        });
+
+        $this->punchIn($tech);
+        $this->actingAsUser($tech)->postJson('/api/v1/my/expenses', [
+            'expense_category_id' => $category->id, 'amount' => 20000, 'claim_date' => now($tenant->timezone)->toDateString(),
+            'paid_from' => 'cash_in_hand', 'job_id' => $job->id,
+        ])->assertCreated();
+
+        $this->assertGreaterThan(0, $failures);
+        $this->assertSame(1, ExpenseClaim::count());
+    }
 }
