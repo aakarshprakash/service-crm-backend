@@ -179,6 +179,7 @@ Route::prefix('v1')->group(function () {
             Route::get('jobs/{id}/job-card', [JobController::class, 'jobCard'])->whereNumber('id');
             Route::get('jobs/{id}/photos.zip', [JobController::class, 'photosZip'])->whereNumber('id')->middleware('throttle:exports');
             Route::post('jobs/{id}/feedback', [JobController::class, 'feedback'])->whereNumber('id')->middleware('throttle:30,1');
+            Route::post('jobs/{id}/invoice', [WalkInBillController::class, 'storeForJob'])->whereNumber('id')->middleware(['can:invoices.create_for_job', 'throttle:30,1']);
             Route::post('jobs/{id}/notes', [JobController::class, 'addNote'])->whereNumber('id')->middleware('throttle:30,1');
         });
         Route::middleware('can:jobs.approve_cancel')->group(function () {
@@ -198,6 +199,7 @@ Route::prefix('v1')->group(function () {
             Route::post('jobs/{id}/cancel', [JobController::class, 'cancel'])->whereNumber('id');
             Route::post('jobs/{id}/part-pending', [JobController::class, 'partPending'])->whereNumber('id');
             Route::post('jobs/{id}/part-received', [JobController::class, 'partReceived'])->whereNumber('id');
+            Route::post('jobs/{id}/reopen', [JobController::class, 'reopen'])->whereNumber('id')->middleware('throttle:10,1');
             Route::post('jobs/{id}/follow-up', [JobController::class, 'followUp'])->whereNumber('id');
             Route::post('jobs/{id}/location', [JobLocationController::class, 'set'])->whereNumber('id')->middleware('throttle:30,1');
             Route::post('jobs/{id}/location-request', [JobLocationController::class, 'requestLink'])->whereNumber('id');

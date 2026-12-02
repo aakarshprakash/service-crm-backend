@@ -2,11 +2,13 @@
 
 namespace App\Services;
 
+use App\Enums\JobStatus;
 use App\Models\Branch;
 use App\Models\Customer;
 use App\Models\InventoryItem;
 use App\Models\Invoice;
 use App\Models\InvoiceItem;
+use App\Models\ServiceJob;
 use App\Models\Tenant;
 use App\Models\User;
 use App\Support\DocumentNumber;
@@ -28,9 +30,32 @@ class WalkInBillService
      *               items: list<array{type: string, item_id?: int|null, description?: string|null, quantity: float, unit_price?: int|null}>,
      *               discount?: int|null, notes?: string|null, payment_method?: string|null, amount_paid?: int|null, reference_no?: string|null}  $data
      */
-    public function create(array $data, User $by): Invoice
+    /**
+     * The office bills a job the technician closed without charges, with the same items and settings as a
+     * counter bill. The bill is for the job's customer and stays linked to the job.
+     */
+    public function createForJob(ServiceJob $job, array $data, User $by): Invoice
     {
-        $invoice = DB::transaction(function () use ($data, $by) {
+        return DB::transaction(function () use ($job, $data, $by) {
+            // Locks the job so two clicks can't make two bills.
+            $job = ServiceJob::whereKey($job->id)->lockForUpdate()->firstOrFail();
+            if ($job->status === JobStatus::Cancelled) {
+                throw ValidationException::withMessages(['items' => 'A cancelled job can’t be billed.']);
+            }
+            if ($existing = Invoice::where('job_id', $job->id)->first()) {
+                throw ValidationException::withMessages(['items' => "This job already has invoice {$existing->invoice_number}."]);
+            }
+            if (! $job->visits()->whereNotIn('status', ['in_progress', 'cancelled'])->exists()) {
+                throw ValidationException::withMessages(['items' => 'The technician must close a visit on this job before it can be billed.']);
+            }
+
+            return $this->create(['customer_id' => $job->customer_id, 'branch_id' => $data['branch_id'] ?? $job->branch_id] + $data, $by, $job);
+        });
+    }
+
+    public function create(array $data, User $by, ?ServiceJob $job = null): Invoice
+    {
+        $invoice = DB::transaction(function () use ($data, $by, $job) {
             $tenant = Tenant::cached($by->tenant_id);
             $customer = $this->customer($data);
             $branchId = $data['branch_id'] ?? $by->branch_id ?? Branch::orderBy('id')->value('id');
@@ -66,17 +91,18 @@ class WalkInBillService
                 throw ValidationException::withMessages(['branch_id' => 'Choose the branch the parts are sold from.']);
             }
 
-            $isGst = $data['is_gst'] ?? $this->invoices->startsAsGst($tenant, 'walkin_bills');
+            $isGst = $data['is_gst'] ?? $this->invoices->startsAsGst($tenant, $job ? 'job_bills' : 'walkin_bills');
             if ($isGst && ! $tenant->gstin) {
                 throw ValidationException::withMessages(['is_gst' => 'Add your GSTIN under Settings → Company to issue GST bills.']);
             }
 
             // GST inclusive or exclusive: as chosen on the bill, else Settings → GST (inclusive unless changed).
-            $pricesIncludeGst = $data['prices_include_gst'] ?? $tenant->setting('gst.walkin_prices', 'include_gst') !== 'before_gst';
+            $pricesIncludeGst = $data['prices_include_gst']
+                ?? ($job ? $this->invoices->jobPricesIncludeGst($tenant) : $tenant->setting('gst.walkin_prices', 'include_gst') !== 'before_gst');
 
             $invoice = Invoice::create([
-                'job_id' => null,
-                'source' => 'walk_in',
+                'job_id' => $job?->id,
+                'source' => $job ? 'job' : 'walk_in',
                 'customer_id' => $customer->id,
                 'branch_id' => $branchId,
                 'invoice_number' => DocumentNumber::invoice($tenant, (bool) $isGst),
@@ -116,7 +142,7 @@ class WalkInBillService
                 $this->payments->recordOffline($invoice, $paid, $method, [
                     'reference_no' => $data['reference_no'] ?? null,
                     'collected_by' => $by->id,
-                    'remarks' => 'Walk-in counter',
+                    'remarks' => $job ? 'Collected at office' : 'Walk-in counter',
                 ]);
             }
 

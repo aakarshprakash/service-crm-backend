@@ -74,6 +74,7 @@ return [
     'invoices.view' => [...$staff, 'head_engineer', 'service_tracker', 'technician'],
     'payments.record' => ['admin', 'accountant'], // office collections against an invoice
     'invoices.change_bill_type' => ['admin', 'accountant'], // GST / non-GST on an existing bill
+    'invoices.create_for_job' => ['admin', 'accountant'], // bill a job the technician closed without charges
 
     'cash.submit' => ['technician', 'admin'],     // admin can force-close for an unavailable technician
     'cash.view' => ['admin', 'accountant', 'technician'],

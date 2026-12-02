@@ -3,8 +3,11 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Models\ServiceJob;
 use App\Rules\Gstin;
+use App\Services\JobService;
 use App\Services\WalkInBillService;
+use App\Support\Money;
 use App\Support\TenantContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -17,10 +20,28 @@ class WalkInBillController extends Controller
 
     public function store(Request $request): JsonResponse
     {
+        $invoice = $this->bills->create($request->validate($this->rules($request), $this->messages()), $request->user());
+
+        return $this->created($invoice, "Bill {$invoice->invoice_number} created.");
+    }
+
+    /** A job the technician closed without charges, billed from the office with the same screen as a counter bill. */
+    public function storeForJob(Request $request, int $id): JsonResponse
+    {
+        $rules = array_filter($this->rules($request), fn ($k) => ! str_starts_with($k, 'customer'), ARRAY_FILTER_USE_KEY);
+        $job = ServiceJob::findOrFail($id);
+        $invoice = $this->bills->createForJob($job, $request->validate($rules, $this->messages()), $request->user());
+        app(JobService::class)->addNote($job, "Invoice {$invoice->invoice_number} made by the office for ".Money::format((int) $invoice->total_amount).".", $request->user());
+
+        return $this->created($invoice, "Invoice {$invoice->invoice_number} created.");
+    }
+
+    private function rules(Request $request): array
+    {
         $tenantId = app(TenantContext::class)->id();
         $exists = fn (string $t) => Rule::exists($t, 'id')->where('tenant_id', $tenantId);
 
-        $data = $request->validate([
+        return [
             'customer_id' => ['nullable', 'integer', $exists('customers')->whereNull('deleted_at')],
             'customer' => ['nullable', 'array'],
             'customer.name' => ['required_without:customer_id', 'nullable', 'string', 'max:150'],
@@ -49,17 +70,18 @@ class WalkInBillController extends Controller
             'payment_method' => ['nullable', Rule::in(['cash', 'upi', 'cheque', 'bank_transfer', 'credit'])],
             'amount_paid' => ['nullable', 'integer', 'min:0', 'max:100000000'],
             'reference_no' => ['nullable', 'string', 'max:100', Rule::requiredIf(fn () => in_array($request->input('payment_method'), ['cheque', 'bank_transfer'], true) && (int) $request->input('amount_paid') > 0)],
-        ], [
+        ];
+    }
+
+    private function messages(): array
+    {
+        return [
             'customer.name.required_without' => 'Enter the customer’s name, or pick an existing customer.',
             'customer.phone.required_without' => 'Enter the customer’s phone number, or pick an existing customer.',
             'items.required' => 'Add at least one service or part.',
             'items.*.description.required_without' => 'Describe the service or part.',
             'items.*.unit_price.required_without' => 'Enter the price.',
             'reference_no.required' => 'Enter the cheque number or bank reference.',
-        ]);
-
-        $invoice = $this->bills->create($data, $request->user());
-
-        return $this->created($invoice, "Bill {$invoice->invoice_number} created.");
+        ];
     }
 }
