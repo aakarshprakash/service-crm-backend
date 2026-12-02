@@ -58,6 +58,11 @@ class JobService
             throw ValidationException::withMessages(['technician' => 'A visit is in progress. Close it before reassigning.']);
         }
 
+        // Saving the same technician again (no new visit time) changes nothing: no second log line or notices.
+        if ($job->assigned_technician_id === $technicianId && (! $scheduledAt || $job->scheduled_at?->equalTo(\Illuminate\Support\Carbon::parse($scheduledAt)))) {
+            return $job;
+        }
+
         $reassigned = $job->assigned_technician_id && $job->assigned_technician_id !== $technicianId;
         $previous = $job->assigned_technician_id;
         $job->assigned_technician_id = $technicianId;
@@ -262,6 +267,36 @@ class JobService
         $this->transition($job, JobStatus::PartPending, $by->id, "Part pending: $note");
 
         return $job;
+    }
+
+    /**
+     * The office reopens a job closed as completed by mistake (e.g. a part is still awaited). Completed is
+     * final everywhere else, so this skips the usual transition rules on purpose; the caller checks the password.
+     */
+    public function reopen(ServiceJob $job, JobStatus $to, string $note, User $by): ServiceJob
+    {
+        if ($job->status !== JobStatus::Completed) {
+            throw ValidationException::withMessages(['status' => 'Only a completed job can be reopened.']);
+        }
+        if (! in_array($to, [JobStatus::PartPending, JobStatus::Pending], true)) {
+            throw ValidationException::withMessages(['status' => 'Reopen the job as part pending or pending.']);
+        }
+
+        return DB::transaction(function () use ($job, $to, $note, $by) {
+            $job->forceFill([
+                'status' => $to,
+                'completed_at' => null,
+                'part_pending_note' => $to === JobStatus::PartPending ? $note : null,
+                'part_pending_at' => $to === JobStatus::PartPending ? now() : null,
+            ])->save();
+            $this->history($job, $to, $by->id, "Reopened by the office: $note");
+            // Pending means another visit: let the technician start it without asking.
+            if ($to === JobStatus::Pending) {
+                $this->grantResume($job, $by);
+            }
+
+            return $job;
+        });
     }
 
     /** The part has arrived: the job goes back to waiting for a visit and the technician is told. */

@@ -333,6 +333,21 @@ class JobController extends Controller
         return $this->ok($job, 'Job marked as part pending.');
     }
 
+    /** Reopening a completed job needs the user's own password: it changes a closed record. */
+    public function reopen(Request $request, int $id): JsonResponse
+    {
+        $data = $request->validate([
+            'status' => ['required', Rule::in([JobStatus::PartPending->value, JobStatus::Pending->value])],
+            'note' => ['required', 'string', 'max:500'],
+            'password' => ['required', 'string', 'current_password'],
+        ], ['password.current_password' => 'That is not your password.', 'note.required' => 'Say why the job is being reopened.']);
+        $job = ServiceJob::findOrFail($id);
+        $this->authorizeView($request->user(), $job);
+        $job = $this->jobs->reopen($job, JobStatus::from($data['status']), $data['note'], $request->user());
+
+        return $this->ok($job, 'Job reopened as '.str_replace('_', ' ', $job->status->value).'.');
+    }
+
     public function partReceived(Request $request, int $id): JsonResponse
     {
         $job = $this->jobs->partReceived(ServiceJob::findOrFail($id), $request->user());
@@ -458,6 +473,7 @@ class JobController extends Controller
             ->when($request->filled('call_type'), fn ($q) => $q->where('call_type', $request->string('call_type')))
             ->when($request->filled('priority'), fn ($q) => $q->where('priority', $request->string('priority')))
             ->when($request->filled('complaint_type_id'), fn ($q) => $q->where('complaint_type_id', $request->integer('complaint_type_id')))
+            ->when($request->filled('brand_id'), fn ($q) => $q->whereHas('customerProduct', fn ($p) => $p->where('brand_id', $request->integer('brand_id'))))
             ->when($request->filled('customer_id'), fn ($q) => $q->where('customer_id', $request->integer('customer_id')))
             // "under": the unit is covered today. "out": its cover has ended or it is marked out of warranty.
             ->when($request->input('warranty') === 'under', fn ($q) => $q->whereHas('customerProduct', fn ($p) => $p->underWarranty(now($tz)->toDateString())))

@@ -369,6 +369,10 @@ class VisitService
         if (! empty($data['action_taken_id']) && ! ActionTakenOption::where('is_active', true)->whereKey($data['action_taken_id'])->exists()) {
             throw ValidationException::withMessages(['action_taken_id' => 'Select a valid action taken.']);
         }
+        // An action like "PART PENDING" with status Completed closed jobs that were still waiting for a part.
+        if ($status === 'completed' && preg_match('/parts?\W*pending/i', (string) ActionTakenOption::whereKey($data['action_taken_id'])->value('name'))) {
+            throw ValidationException::withMessages(['status' => 'The action taken is Part pending. Close the visit as Part pending, not Completed.']);
+        }
 
         $result = DB::transaction(function () use ($visit, $technician, $data, $status) {
             $visit = JobVisit::whereKey($visit->id)->lockForUpdate()->firstOrFail();

@@ -40,6 +40,14 @@ class InvoiceService
             if (! $invoice && $total === 0) {
                 return null;
             }
+            // Billed by the office with its own items: visits don't change it, and charges on a visit would be lost.
+            if ($invoice && $invoice->items()->exists()) {
+                if ($total > 0) {
+                    throw ValidationException::withMessages(['labour_charge' => "The office already billed this job (invoice {$invoice->invoice_number}). Close the visit without charges."]);
+                }
+
+                return $invoice;
+            }
 
             if (! $invoice) {
                 $tenant = Tenant::cached($job->tenant_id);
@@ -200,10 +208,10 @@ class InvoiceService
         });
     }
 
-    /** Invoice lines at their amounts as typed: a walk-in bill's own items, or a job's visits. */
+    /** Invoice lines at their amounts as typed: the bill's own items (counter bill, or a job billed by the office), or a job's visits. */
     private function gstLines(Invoice $invoice, Tenant $tenant): array
     {
-        if (! $invoice->job_id) {
+        if (! $invoice->job_id || $invoice->items()->exists()) {
             $sac = (string) $tenant->setting('gst.service_sac', '998719');
             $serviceRate = (float) $tenant->setting('gst.service_rate', 18);
             $part = fn ($item) => ['hsn' => $item?->hsn_code, 'uom' => $item?->unit_of_measure, 'gst_rate' => $item?->gst_rate !== null ? (float) $item->gst_rate : (float) $tenant->setting('gst.part_rate', 18)];
