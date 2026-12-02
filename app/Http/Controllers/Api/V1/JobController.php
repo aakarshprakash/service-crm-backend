@@ -115,7 +115,7 @@ class JobController extends Controller
 
     public function store(Request $request): JsonResponse
     {
-        $data = $request->validate($this->rules());
+        $data = $request->validate($this->rules(), self::EXTERNAL_CALL_ID_MESSAGES);
         $this->assertProductBelongsToCustomer($data);
         $autoAssign = (bool) ($data['auto_assign'] ?? false);
         unset($data['auto_assign']);
@@ -230,19 +230,12 @@ class JobController extends Controller
         if ($job->status->isFinal()) {
             throw ValidationException::withMessages(['status' => 'Closed jobs cannot be edited.']);
         }
-        $rules = collect($this->rules())->except(['customer_id', 'assigned_technician_id', 'crm_call_id', 'auto_assign'])
+        $rules = collect($this->rules())->except(['customer_id', 'assigned_technician_id', 'auto_assign'])
             ->map(fn ($rules) => array_map(fn ($r) => $r === 'required' ? 'sometimes' : $r, $rules))->all();
-        // The CRM call ID can be corrected (e.g. the brand's number arrived after the job was logged). It is the
-        // job's number, so it can't be emptied, and no other job in the company may already use it.
-        $rules['crm_call_id'] = ['sometimes', 'required', 'string', 'max:50',
-            Rule::unique('service_jobs', 'crm_call_id')->where('tenant_id', app(TenantContext::class)->id())->ignore($job->id)];
-        $data = $request->validate($rules, [
-            'crm_call_id.required' => 'Enter the CRM call ID: it is the job’s number.',
-            'crm_call_id.unique' => 'Another job already has this CRM call ID.',
-        ]);
-        if (isset($data['crm_call_id'])) {
-            $data['crm_call_id'] = trim($data['crm_call_id']);
-        }
+        // The External CRM call ID can be added or corrected (e.g. the brand's number arrived after the job was logged).
+        // The job's own number (crm_call_id) never changes.
+        $rules['external_call_id'] = ['sometimes', ...$this->externalCallIdRules($job->id)];
+        $data = $request->validate($rules, self::EXTERNAL_CALL_ID_MESSAGES);
         $data['customer_id'] = $job->customer_id;
         $this->assertProductBelongsToCustomer($data);
         unset($data['customer_id']);
@@ -388,7 +381,7 @@ class JobController extends Controller
         return $this->ok($job->load('feedbackTaker:id,name'), 'Feedback saved.');
     }
 
-    /** The job's photos in one ZIP file, in a folder per photo section. Signatures are left out. */
+    /** The job's photos in one ZIP file, no sub-folders: each file is named after its photo section. Signatures are left out. */
     public function photosZip(Request $request, int $id): BinaryFileResponse
     {
         $job = ServiceJob::with(['images' => fn ($q) => $q->where('type', '!=', 'signature')->orderBy('id')])->findOrFail($id);
@@ -411,12 +404,13 @@ class JobController extends Controller
             if (! $disk->exists($image->file_path)) {
                 continue;
             }
-            $folder = preg_replace('/[^A-Za-z0-9 _-]+/', '', (string) ($labels[$image->type] ?? $image->type)) ?: 'Photos';
-            $n = $counter[$folder] = ($counter[$folder] ?? 0) + 1;
+            $section = preg_replace('/[^A-Za-z0-9 _-]+/', '', (string) ($labels[$image->type] ?? $image->type)) ?: 'Photos';
+            $n = $counter[$section] = ($counter[$section] ?? 0) + 1;
             $ext = strtolower(pathinfo($image->file_path, PATHINFO_EXTENSION)) ?: 'jpg';
-            $zip->addFromString(sprintf('%s/%s-%02d.%s', $folder, $folder, $n, $ext), $disk->get($image->file_path));
+            $file = sprintf('%s-%02d.%s', $section, $n, $ext);
+            $zip->addFromString($file, $disk->get($image->file_path));
             // Photos are already compressed: storing them as they are keeps the download quick.
-            $zip->setCompressionName(sprintf('%s/%s-%02d.%s', $folder, $folder, $n, $ext), \ZipArchive::CM_STORE);
+            $zip->setCompressionName($file, \ZipArchive::CM_STORE);
         }
         $added = $zip->numFiles;
         $zip->close();
@@ -496,6 +490,15 @@ class JobController extends Controller
         }
     }
 
+    private const EXTERNAL_CALL_ID_MESSAGES = ['external_call_id.unique' => 'Another job already has this External CRM call ID.'];
+
+    /** The brand's complaint number: optional, and not on two jobs of the company. */
+    private function externalCallIdRules(?int $ignoreJobId = null): array
+    {
+        return ['nullable', 'string', 'max:50',
+            Rule::unique('service_jobs', 'external_call_id')->where('tenant_id', app(TenantContext::class)->id())->ignore($ignoreJobId)];
+    }
+
     private function rules(): array
     {
         $tenantId = app(TenantContext::class)->id();
@@ -504,7 +507,7 @@ class JobController extends Controller
         return [
             'customer_id' => ['required', 'integer', $exists('customers')->whereNull('deleted_at')],
             'customer_product_id' => ['nullable', 'integer', $exists('customer_products')],
-            'crm_call_id' => ['nullable', 'string', 'max:50', Rule::unique('service_jobs', 'crm_call_id')->where('tenant_id', $tenantId)],
+            'external_call_id' => $this->externalCallIdRules(),
             'branch_id' => ['nullable', 'integer', $exists('branches')],
             'complaint_type_id' => ['nullable', 'integer', $exists('complaint_types')],
             'complaint_summary_id' => ['nullable', 'integer', $exists('complaint_summaries')],

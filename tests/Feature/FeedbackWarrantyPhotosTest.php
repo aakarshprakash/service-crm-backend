@@ -199,7 +199,7 @@ class FeedbackWarrantyPhotosTest extends TestCase
         $zip = new \ZipArchive;
         $this->assertTrue($zip->open($response->baseResponse->getFile()->getPathname()));
         $this->assertSame(2, $zip->numFiles);
-        $this->assertSame('Bill/Bill-01.jpg', $zip->getNameIndex(0));
+        $this->assertSame('Bill-01.jpg', $zip->getNameIndex(0));
         $zip->close();
 
         // Another technician only gets it once the job is theirs.

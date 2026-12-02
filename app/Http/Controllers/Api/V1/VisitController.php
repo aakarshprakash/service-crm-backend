@@ -272,7 +272,7 @@ class VisitController extends Controller
             'service_summary.min' => 'Write a clear reason (at least 10 characters) so the office can decide.',
         ]);
 
-        $result = $this->visits->complete($this->ownVisit($request, $id), $request->user(), $data);
+        $result = $this->visits->complete($this->ownVisit($request, $id), $request->user(), $this->techBillType($data));
 
         return $this->ok($result, match ($data['status']) {
             'completed' => 'Visit completed.',
@@ -307,6 +307,7 @@ class VisitController extends Controller
             'prices_include_gst' => ['nullable', 'boolean'],
         ]);
         $visit = $this->ownVisit($request, $id);
+        $data = $this->techBillType($data);
 
         return $this->ok(app(InvoiceService::class)->previewForVisit(
             $visit,
@@ -315,6 +316,12 @@ class VisitController extends Controller
             isset($data['is_gst']) ? (bool) $data['is_gst'] : null,
             isset($data['prices_include_gst']) ? (bool) $data['prices_include_gst'] : null,
         ));
+    }
+
+    /** With technician GST bills off (Settings → Technician app), a bill made on a visit is always non-GST, whatever the app sends. */
+    private function techBillType(array $data): array
+    {
+        return app(TenantContext::class)->tenant()->setting('tech_app.gst_bills', true) ? $data : ['is_gst' => false] + $data;
     }
 
     private function ownVisit(Request $request, int $id): JobVisit

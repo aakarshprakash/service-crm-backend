@@ -25,7 +25,7 @@ class ServiceJob extends Model
     use Auditable, BelongsToTenant, StoresUtc;
 
     protected $fillable = [
-        'crm_call_id', 'customer_id', 'customer_product_id', 'branch_id', 'service_location_id', 'complaint_type_id', 'complaint_summary_id',
+        'crm_call_id', 'external_call_id', 'customer_id', 'customer_product_id', 'branch_id', 'service_location_id', 'complaint_type_id', 'complaint_summary_id',
         'complaint_details', 'product_category', 'customer_satisfaction_code', 'priority', 'call_type', 'status', 'service_type', 'scheduled_at', 'assigned_technician_id',
         'created_by', 'parent_job_id', 'completed_at', 'cancelled_at', 'cancel_reason',
     ];
@@ -217,6 +217,9 @@ class ServiceJob extends Model
         return $query->where(function (Builder $q) use ($like, $compact, $escape, $bare, $customers, $units) {
             $q->where($q->qualifyColumn('crm_call_id'), 'like', $like)
                 ->when($compact !== '', fn ($w) => $w->orWhereRaw($bare($q->qualifyColumn('crm_call_id')), [$escape($compact)]))
+                // The brand's complaint number (External CRM call ID), the same way.
+                ->orWhere($q->qualifyColumn('external_call_id'), 'like', $like)
+                ->when($compact !== '', fn ($w) => $w->orWhereRaw($bare($q->qualifyColumn('external_call_id')), [$escape($compact)]))
                 ->orWhere($q->qualifyColumn('product_category'), 'like', $like)
                 ->orWhere($q->qualifyColumn('customer_satisfaction_code'), 'like', $like)
                 ->orWhereIn($q->qualifyColumn('customer_id'), $customers)

@@ -25,7 +25,7 @@ class BrandSpareController extends Controller
     ];
 
     /** The job a part was used on: the one whose External CRM call ID is the part's EX CRM ID. */
-    private const LINKS = ['job:id,crm_call_id,status,customer_id', 'job.customer:id,name,phone'];
+    private const LINKS = ['job:id,crm_call_id,external_call_id,status,customer_id', 'job.customer:id,name,phone'];
 
     public function __construct(private SpareImportService $imports, private SpareActivity $activity) {}
 

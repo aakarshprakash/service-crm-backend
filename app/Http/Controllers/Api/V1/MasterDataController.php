@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Enums\Role;
 use App\Http\Controllers\Controller;
 use App\Models\ActionTakenOption;
 use App\Models\Branch;
@@ -85,7 +86,8 @@ class MasterDataController extends Controller
             'photo_labels' => (object) $tenant->setting('photo_labels', []),
             // Whether staff can choose GST / non-GST on a bill, and what a walk-in bill starts as.
             'billing' => [
-                'gst_registered' => (bool) $tenant->gstin,
+                // Off for technicians when Settings → Technician app turns GST bills off: the app then hides the GST / non-GST choice.
+                'gst_registered' => (bool) $tenant->gstin && ($tenant->setting('tech_app.gst_bills', true) || request()->user()?->role !== Role::Technician),
                 // False when the saved GSTIN fails its check digit (a placeholder or a typo): the screens warn about it.
                 'gstin_valid' => \App\Support\IndianStates::isValidGstin($tenant->gstin),
                 'walkin_bills' => $tenant->setting('gst.walkin_bills'),
@@ -108,7 +110,7 @@ class MasterDataController extends Controller
             // Whether permanent delete of test entries is switched on right now (Settings → Preferences).
             'hard_delete' => app(\App\Services\HardDeleteService::class)->enabled($tenant),
             // What the technician app shows: changed in Settings, no app update needed.
-            'tech_app' => ['show_leave' => (bool) $tenant->setting('tech_app.show_leave')],
+            'tech_app' => ['show_leave' => (bool) $tenant->setting('tech_app.show_leave'), 'gst_bills' => (bool) $tenant->setting('tech_app.gst_bills', true)],
             'job_age' => [
                 'warning' => (int) $tenant->setting('jobs.age_warning'),
                 'old' => (int) $tenant->setting('jobs.age_old'),
