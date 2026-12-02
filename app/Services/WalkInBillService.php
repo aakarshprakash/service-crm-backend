@@ -2,7 +2,6 @@
 
 namespace App\Services;
 
-use App\Enums\JobStatus;
 use App\Models\Branch;
 use App\Models\Customer;
 use App\Models\InventoryItem;
@@ -39,14 +38,9 @@ class WalkInBillService
         return DB::transaction(function () use ($job, $data, $by) {
             // Locks the job so two clicks can't make two bills.
             $job = ServiceJob::whereKey($job->id)->lockForUpdate()->firstOrFail();
-            if ($job->status === JobStatus::Cancelled) {
-                throw ValidationException::withMessages(['items' => 'A cancelled job can’t be billed.']);
-            }
+            // Any job status, cancelled too: the client bills e.g. a site inspection on a job that went no further.
             if ($existing = Invoice::where('job_id', $job->id)->first()) {
                 throw ValidationException::withMessages(['items' => "This job already has invoice {$existing->invoice_number}."]);
-            }
-            if (! $job->visits()->whereNotIn('status', ['in_progress', 'cancelled'])->exists()) {
-                throw ValidationException::withMessages(['items' => 'The technician must close a visit on this job before it can be billed.']);
             }
 
             return $this->create(['customer_id' => $job->customer_id, 'branch_id' => $data['branch_id'] ?? $job->branch_id] + $data, $by, $job);
