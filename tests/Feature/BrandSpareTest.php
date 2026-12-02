@@ -178,7 +178,7 @@ class BrandSpareTest extends TestCase
     public function test_import_previews_then_adds_lines_and_links_them_to_the_job_by_crm_id(): void
     {
         $customer = $this->makeCustomer($this->tenant, ['name' => 'Customer One']);
-        $job = $this->makeJob($this->tenant, $customer, null, ['crm_call_id' => '11112222333344']);
+        $job = $this->makeJob($this->tenant, $customer, null, ['external_call_id' => '11112222333344']);
         $this->actingAsUser($this->admin);
 
         $preview = $this->upload($this->sheet($this->trackingRows()), dryRun: true)->assertOk()
@@ -208,8 +208,8 @@ class BrandSpareTest extends TestCase
     {
         $priya = $this->makeCustomer($this->tenant, ['name' => 'Priya Nair', 'phone' => '9876543210']);
         $other = $this->makeCustomer($this->tenant, ['name' => 'Other Person', 'phone' => '9000000001']);
-        $this->makeJob($this->tenant, $priya, null, ['crm_call_id' => '11112222333344']);
-        $this->makeJob($this->tenant, $other, null, ['crm_call_id' => '11112222333355']);
+        $this->makeJob($this->tenant, $priya, null, ['external_call_id' => '11112222333344']);
+        $this->makeJob($this->tenant, $other, null, ['external_call_id' => '11112222333355']);
         $this->actingAsUser($this->admin);
         $this->importTracking();
         $materials = fn (string $query) => collect($this->getJson('/api/v1/spares?'.$query)->assertOk()->json('data'))->pluck('material_code')->sort()->values()->all();

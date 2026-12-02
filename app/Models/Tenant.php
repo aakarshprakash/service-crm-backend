@@ -69,7 +69,8 @@ class Tenant extends Model
             'tech_keep_until_feedback' => true,
         ],
         // What the technician app shows. show_leave: the leave card (balances, apply) on the Me tab.
-        'tech_app' => ['show_leave' => false],
+        // gst_bills: technicians may make GST bills when closing a visit; off = their bills are always non-GST.
+        'tech_app' => ['show_leave' => false, 'gst_bills' => true],
         // Permanent deletion of test entries. Switched on and off in Settings with the admin's password, never through preferences.
         'hard_delete' => ['enabled' => false, 'enabled_by' => null, 'enabled_at' => null],
         // Geo-fenced attendance: off | flag (record outside punches) | enforce (block them).

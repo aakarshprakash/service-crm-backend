@@ -217,7 +217,7 @@ class SpareImportService
         $tickets = array_values(array_unique(array_filter(array_column($rows, 'ticket_no'))));
         $found = [];
         foreach (array_chunk($tickets, self::CHUNK) as $chunk) {
-            $found += ServiceJob::whereIn('crm_call_id', $chunk)->pluck('id', 'crm_call_id')->all();
+            $found += ServiceJob::whereIn('external_call_id', $chunk)->pluck('id', 'external_call_id')->all();
         }
 
         return count(array_filter($rows, fn ($r) => $r['ticket_no'] !== null && isset($found[$r['ticket_no']])));

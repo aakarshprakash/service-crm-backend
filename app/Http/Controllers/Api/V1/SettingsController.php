@@ -124,6 +124,7 @@ class SettingsController extends Controller
             'jobs.tech_keep_until_feedback' => ['sometimes', 'boolean'],
             'tech_app' => ['sometimes', 'array'],
             'tech_app.show_leave' => ['sometimes', 'boolean'],
+            'tech_app.gst_bills' => ['sometimes', 'boolean'],
             'attendance' => ['sometimes', 'array'],
             'attendance.geofence' => ['sometimes', Rule::in(['off', 'flag', 'enforce'])],
             'attendance.geofence_technicians' => ['sometimes', 'boolean'],

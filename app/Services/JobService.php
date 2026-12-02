@@ -26,9 +26,8 @@ class JobService
             }
 
             $job = new ServiceJob($data);
-            $job->crm_call_id = ! empty($data['crm_call_id'])
-                ? $data['crm_call_id']
-                : DocumentNumber::next($tenant, 'job');
+            // Always the company's own job number; the brand's number goes in external_call_id.
+            $job->crm_call_id = DocumentNumber::next($tenant, 'job');
             $job->status = JobStatus::Open;
             $job->created_by = $creator?->id;
             if (empty($job->branch_id)) {

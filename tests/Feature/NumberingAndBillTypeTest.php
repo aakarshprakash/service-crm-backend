@@ -46,7 +46,7 @@ class NumberingAndBillTypeTest extends TestCase
         ] + $extra)->assertCreated()->json('data');
     }
 
-    private function jobInvoice(?array $settings = null): Invoice
+    private function jobInvoice(array $close = []): Invoice
     {
         $tech = $this->makeUser($this->tenant, Role::Technician);
         $job = $this->makeJob($this->tenant, $this->makeCustomer($this->tenant, ['phone' => '98'.random_int(10000000, 99999999)]), $tech);
@@ -54,7 +54,7 @@ class NumberingAndBillTypeTest extends TestCase
         $this->forgetGuards();
         $this->actingAsUser($tech);
         $visit = $this->postJson("/api/v1/jobs/{$job->id}/visits/start", ['service_type' => 'tele_call'])->assertCreated()->json('data.id');
-        $this->postJson("/api/v1/visits/{$visit}/complete", ['status' => 'pending', 'service_summary' => 'Checked', 'labour_charge' => 118000, 'payment_method' => 'credit'])->assertOk();
+        $this->postJson("/api/v1/visits/{$visit}/complete", ['status' => 'pending', 'service_summary' => 'Checked', 'labour_charge' => 118000, 'payment_method' => 'credit'] + $close)->assertOk();
         $this->forgetGuards();
         $this->actingAsUser($this->admin);
 
@@ -97,8 +97,8 @@ class NumberingAndBillTypeTest extends TestCase
     public function test_a_number_already_in_use_is_skipped(): void
     {
         $this->putJson('/api/v1/settings/preferences', ['numbering' => ['job' => ['date' => 'none', 'digits' => 3]]])->assertOk();
-        // Typed by hand as an external CRM call ID.
-        $this->postJson('/api/v1/jobs', ['customer_id' => $this->makeCustomer($this->tenant)->id, 'priority' => 'low', 'call_type' => 'crm_call', 'crm_call_id' => 'SC-001'])->assertCreated();
+        // An older job that already carries this number.
+        $this->makeJob($this->tenant, $this->makeCustomer($this->tenant), null, ['crm_call_id' => 'SC-001']);
 
         $this->assertSame('SC-002', $this->newJobNumber());
     }
@@ -227,6 +227,27 @@ class NumberingAndBillTypeTest extends TestCase
         $this->assertTrue($chosen['is_gst']);
         $this->assertSame(118000, $chosen['total_amount']);
         $this->assertSame(100000, $chosen['taxable_amount']);
+    }
+
+    public function test_technician_gst_bills_can_be_switched_off_in_settings(): void
+    {
+        $this->registerForGst();
+        $this->putJson('/api/v1/settings/preferences', ['tech_app' => ['gst_bills' => false]])->assertOk();
+
+        // The app hides the GST / non-GST choice from technicians; the office still has it.
+        $this->getJson('/api/v1/master/lookups')->assertJsonPath('data.billing.gst_registered', true);
+        $tech = $this->makeUser($this->tenant, Role::Technician);
+        $this->forgetGuards()->actingAsUser($tech);
+        $this->getJson('/api/v1/master/lookups')->assertJsonPath('data.billing.gst_registered', false)->assertJsonPath('data.tech_app.gst_bills', false);
+        $this->forgetGuards()->actingAsUser($this->admin);
+
+        // Whatever an older app sends, a technician's bill is non-GST.
+        $plain = $this->jobInvoice(['is_gst' => true]);
+        $this->assertFalse($plain->is_gst);
+        $this->assertSame(118000, $plain->total_amount);
+
+        $this->putJson('/api/v1/settings/preferences', ['tech_app' => ['gst_bills' => true]])->assertOk();
+        $this->assertTrue($this->jobInvoice(['is_gst' => true])->is_gst);
     }
 
     public function test_lookups_tell_the_billing_screen_what_to_offer(): void

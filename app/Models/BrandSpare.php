@@ -123,7 +123,7 @@ class BrandSpare extends Model
      */
     public function job(): BelongsTo
     {
-        return $this->belongsTo(ServiceJob::class, 'ticket_no', 'crm_call_id');
+        return $this->belongsTo(ServiceJob::class, 'ticket_no', 'external_call_id');
     }
 
     public function creator(): BelongsTo

@@ -57,7 +57,7 @@ class SpareExporter
         $sheet = $this->sheet($book, 'SAPRE spare parts');
 
         $r = 2;
-        $query->with('job:id,crm_call_id')->orderBy('billing_date')->orderBy('id')->chunkById(1000, function ($spares) use ($sheet, &$r) {
+        $query->with('job:id,crm_call_id,external_call_id')->orderBy('billing_date')->orderBy('id')->chunkById(1000, function ($spares) use ($sheet, &$r) {
             foreach ($spares as $spare) {
                 $this->writeRow($sheet, $r++, $spare);
             }

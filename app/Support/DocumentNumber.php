@@ -61,11 +61,12 @@ class DocumentNumber
         \Illuminate\Support\Facades\DB::table('sequences')->updateOrInsert(['tenant_id' => $tenant->id, 'name' => $type], ['value' => max(0, $next - 1)]);
     }
 
-    public static function next(Tenant $tenant, string $type): string
+    /** $at: the date the number carries (default today), e.g. a job's booking date when it is numbered later. */
+    public static function next(Tenant $tenant, string $type, ?\DateTimeInterface $at = null): string
     {
         $rule = $tenant->setting("numbering.{$type}");
         $separator = $rule['separator'] === 'dash' ? '-' : '';
-        $date = now($tenant->timezone ?? config('app.timezone'))->format(self::DATE_FORMATS[$rule['date']] ?? '');
+        $date = \Illuminate\Support\Carbon::instance($at ?? now())->timezone($tenant->timezone ?? config('app.timezone'))->format(self::DATE_FORMATS[$rule['date']] ?? '');
         $head = implode($separator, array_filter([$tenant->setting("{$type}_prefix"), $date], fn ($part) => $part !== ''));
 
         [$model, $column] = self::COLUMNS[$type];
