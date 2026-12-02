@@ -11,7 +11,7 @@ use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
-/** Office bills a job closed without charges; "Part pending" can't be closed as completed; reopening a completed job. */
+/** Office bills a job in any status (closed without charges, cancelled, not yet visited); "Part pending" can't be closed as completed; reopening a completed job. */
 class OfficeJobFixesTest extends TestCase
 {
     use RefreshDatabase;
@@ -69,6 +69,28 @@ class OfficeJobFixesTest extends TestCase
             ->assertStatus(422)->assertJsonValidationErrors('labour_charge');
         $this->postJson("/api/v1/visits/{$visitId}/complete", $close + ['labour_charge' => 0])->assertOk();
         $this->assertSame(75000, (int) $invoice->fresh()->total_amount);
+    }
+
+    public function test_office_bills_a_job_in_any_status_even_cancelled_or_unvisited(): void
+    {
+        ['tenant' => $tenant] = $this->makeTenant();
+        $tech = $this->makeUser($tenant, Role::Technician);
+        $admin = $this->makeUser($tenant, Role::Admin);
+        $bill = ['items' => [['type' => 'service', 'description' => 'Site inspection', 'quantity' => 1, 'unit_price' => 30000]], 'is_gst' => false, 'payment_method' => 'credit'];
+
+        // No visit at all yet.
+        $open = $this->makeJob($tenant, $this->makeCustomer($tenant), $tech);
+        $this->actingAsUser($admin)->postJson("/api/v1/jobs/{$open->id}/invoice", $bill)->assertCreated();
+
+        // Cancelled.
+        $cancelled = $this->makeJob($tenant, $this->makeCustomer($tenant), $tech);
+        $this->postJson("/api/v1/jobs/{$cancelled->id}/cancel", ['reason' => 'Customer declined after inspection'])->assertOk();
+        $this->assertSame('cancelled', $cancelled->fresh()->status->value);
+        $this->postJson("/api/v1/jobs/{$cancelled->id}/invoice", $bill)->assertCreated()->assertJsonPath('data.job_id', $cancelled->id);
+
+        // Still one bill per job.
+        $this->postJson("/api/v1/jobs/{$cancelled->id}/invoice", $bill)->assertStatus(422);
+        $this->assertSame(2, $this->inTenant($tenant, fn () => Invoice::count()));
     }
 
     public function test_jobs_list_filters_by_brand(): void
