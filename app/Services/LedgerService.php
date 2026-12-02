@@ -276,7 +276,7 @@ class LedgerService
                 ->orderBy('payments.paid_at')->orderBy('payments.id')
                 ->get(['payments.id', 'payments.paid_at', 'payments.method', 'payments.amount', 'payments.receipt_number', 'payments.reference_no', 'payments.collected_by',
                     'invoices.id as invoice_id', 'invoices.invoice_number', 'invoices.source', 'customers.name as customer', 'customers.phone',
-                    'service_jobs.crm_call_id', 'users.name as collector'])
+                    'service_jobs.id as job_id', 'service_jobs.crm_call_id', 'users.name as collector'])
                 ->map(function ($p) use ($tz, $book) {
                     $at = CarbonImmutable::parse($p->paid_at)->timezone($tz);
 
@@ -293,6 +293,7 @@ class LedgerService
                             'income_id' => null,
                             'category' => null,
                             'job' => $p->crm_call_id,
+                            'job_id' => $p->job_id,
                             'ref' => $p->receipt_number ?? $p->reference_no,
                             'method' => $p->method,
                             'book' => $book($p->method),
@@ -316,6 +317,7 @@ class LedgerService
                         'income_id' => $i->id,
                         'category' => $i->category?->name ?? 'Other income',
                         'job' => null,
+                        'job_id' => null,
                         'ref' => $i->reference_no,
                         'method' => $i->payment_method,
                         'book' => $book($i->payment_method),
