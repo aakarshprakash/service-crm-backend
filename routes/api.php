@@ -386,6 +386,8 @@ Route::prefix('v1')->group(function () {
         Route::middleware('can:inventory.manage')->group(function () {
             Route::post('inventory/items', [InventoryController::class, 'storeItem']);
             Route::patch('inventory/items/{id}', [InventoryController::class, 'updateItem'])->whereNumber('id');
+            Route::get('inventory/items/template', [InventoryController::class, 'itemsTemplate'])->middleware('throttle:10,1');
+            Route::post('inventory/items/import', [InventoryController::class, 'importItems'])->middleware('throttle:20,1');
             Route::post('inventory/stock-in', [InventoryController::class, 'stockIn']);
             Route::post('inventory/transfer', [InventoryController::class, 'transfer']);
             Route::post('inventory/adjust', [InventoryController::class, 'adjust']);
