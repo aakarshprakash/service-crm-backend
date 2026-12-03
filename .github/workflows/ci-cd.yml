@@ -1,12 +1,14 @@
 name: CI/CD
 
+# Manual trigger only for now: an automatic push-to-main deploy on 2026-12-03
+# left the live public/ folder unreachable (blanket 403) in a way we couldn't
+# root-cause before restoring from backup. Switch back to `push: branches:
+# [main]` only once a deploy has been verified safe.
 on:
-  push:
-    branches: [main]
+  workflow_dispatch: {}
 
 jobs:
   deploy:
-    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     concurrency: deploy-live
     env:
