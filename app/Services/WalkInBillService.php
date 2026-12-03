@@ -118,7 +118,8 @@ class WalkInBillService
                     'invoice_id' => $invoice->id, 'type' => $l['type'], 'item_id' => $l['item']?->id,
                     'description' => mb_substr($l['description'], 0, 200), 'quantity' => $l['qty'], 'unit_price' => $l['price'], 'gst_rate' => $l['gst_rate'], 'total' => $l['total'],
                 ]);
-                if ($l['item']) {
+                if ($l['item'] && $l['item']->type !== 'common') {
+                    // Common items aren't stock-tracked, so there's nothing to take out.
                     $this->inventory->sellForInvoice($invoice->id, $l['item'], $branchId, $l['qty'], $by->id);
                 }
             }

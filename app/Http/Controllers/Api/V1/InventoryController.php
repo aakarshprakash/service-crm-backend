@@ -11,6 +11,7 @@ use App\Models\Supplier;
 use App\Models\TechnicianStock;
 use App\Models\TechnicianStockMove;
 use App\Models\User;
+use App\Services\InventoryItemImportService;
 use App\Services\InventoryService;
 use App\Services\NotificationService;
 use App\Support\TenantContext;
@@ -19,6 +20,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
 /**
  * Spares & consumables (§5.7).
@@ -66,6 +68,37 @@ class InventoryController extends Controller
         $item->update($request->validate($this->itemRules($item)));
 
         return $this->ok($item, 'Item updated.');
+    }
+
+    /** Blank sheet for bulk add/update of items (spares, consumables and stock-untracked "common" parts). */
+    public function itemsTemplate(InventoryItemImportService $imports): BinaryFileResponse
+    {
+        return response()->download($imports->template(), 'inventory-items-template.xlsx', [
+            'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        ])->deleteFileAfterSend();
+    }
+
+    /** A code already in the catalogue is updated; any other code adds a new item. */
+    public function importItems(Request $request, InventoryItemImportService $imports): JsonResponse
+    {
+        $request->validate([
+            'file' => ['required', 'file', 'max:10240', 'mimes:xlsx,xls,csv,txt'],
+            'dry_run' => ['boolean'],
+        ], [
+            'file.required' => 'Choose the Excel file to upload.',
+            'file.mimes' => 'Upload an Excel file (.xlsx, .xls or .csv).',
+            'file.max' => 'The file is larger than 10 MB.',
+        ]);
+        $dryRun = $request->boolean('dry_run');
+        $r = $imports->import($request->file('file'), $dryRun);
+
+        $message = $dryRun ? '' : (implode(' ', array_filter([
+            $r['created'] ? ($r['created'] === 1 ? '1 item added.' : "{$r['created']} items added.") : null,
+            $r['updated'] ? ($r['updated'] === 1 ? '1 item updated.' : "{$r['updated']} items updated.") : null,
+            $r['rejected'] ? "{$r['rejected']} rows could not be read." : null,
+        ])) ?: 'Nothing new in this file.');
+
+        return $this->ok($r, $message);
     }
 
     /** FR-7.5 availability check (by id or code) across branches. */
@@ -283,7 +316,7 @@ class InventoryController extends Controller
         return [
             'code' => [$req, 'string', 'max:50', 'regex:/^[A-Za-z0-9._\-\/]+$/', Rule::unique('inventory_items', 'code')->where('tenant_id', $tenantId)->ignore($item?->id)],
             'name' => [$req, 'string', 'max:150'],
-            'type' => [$req, Rule::in(['spare', 'consumable'])],
+            'type' => [$req, Rule::in(['spare', 'consumable', 'common'])],
             'category' => ['nullable', 'string', 'max:100'],
             'hsn_code' => ['nullable', 'string', 'regex:/^[0-9]{4,8}$/'],
             'gst_rate' => ['nullable', 'numeric', Rule::in([0, 0.25, 3, 5, 12, 18, 28])],

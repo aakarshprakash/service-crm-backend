@@ -239,6 +239,15 @@ class VisitService
         if ($item->unit_of_measure === 'nos' && floor($quantity) != $quantity) {
             throw ValidationException::withMessages(['quantity' => 'Whole numbers only for items counted in nos.']);
         }
+        if ($item->type === 'common') {
+            // Not stock-tracked: usable on any job regardless of what branch or technician stock shows.
+            $branchId = $data['branch_id'] ?? $technician->branch_id ?? $visit->job->branch_id;
+            if (! $branchId) {
+                throw ValidationException::withMessages(['branch_id' => 'No branch is linked to you or this job.']);
+            }
+
+            return $this->inventory->consumeCommon($visit, $item, (int) $branchId, $quantity, $data['unit_price'] ?? null);
+        }
         // Parts allocated to the technician come first, unless the app asks for the branch's stock.
         $source = $data['source'] ?? ($this->inventory->technicianHolds($technician->id, $item->id) >= $quantity ? 'technician' : 'branch');
         if ($source === 'technician') {
