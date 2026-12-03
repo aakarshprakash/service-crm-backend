@@ -152,6 +152,25 @@ class ServiceJob extends Model
             'aged' => $query->whereIn('status', $unfinished)->where('created_at', '<', self::agedBefore($tz)),
             'no_location' => $query->whereNull('service_location_id')->whereIn('status', $unfinished),
             'feedback_pending' => $query->feedbackPending(),
+            'part_to_order' => $query->partOrder('not_ordered'),
+            default => $query,
+        };
+    }
+
+    /**
+     * Part pending jobs by where their parts are: not_ordered (none added, or one still to order),
+     * ordered (all ordered, some still to come) or arrived (every part in). An unknown state filters nothing.
+     */
+    public function scopePartOrder(Builder $query, string $state): Builder
+    {
+        $notArrived = fn ($p) => $p->where('status', '!=', 'received');
+
+        return match ($state) {
+            'not_ordered' => $query->where('status', 'part_pending')
+                ->where(fn ($q) => $q->doesntHave('parts')->orWhereHas('parts', fn ($p) => $p->where('status', 'to_order'))),
+            'ordered' => $query->where('status', 'part_pending')
+                ->whereDoesntHave('parts', fn ($p) => $p->where('status', 'to_order'))->whereHas('parts', $notArrived),
+            'arrived' => $query->where('status', 'part_pending')->has('parts')->whereDoesntHave('parts', $notArrived),
             default => $query,
         };
     }
@@ -305,6 +324,11 @@ class ServiceJob extends Model
     public function voiceNotes(): HasMany
     {
         return $this->hasMany(JobVoiceNote::class, 'job_id');
+    }
+
+    public function parts(): HasMany
+    {
+        return $this->hasMany(JobPart::class, 'job_id')->orderBy('id');
     }
 
     public function statusHistory(): HasMany

@@ -32,6 +32,9 @@ class JobController extends Controller
     {
         $query = $this->filtered($request)
             ->withExists('visits')
+            // For the list's part badge on part pending jobs.
+            ->withCount(['parts', 'parts as parts_to_order_count' => fn ($q) => $q->where('status', 'to_order'),
+                'parts as parts_waiting_count' => fn ($q) => $q->where('status', '!=', 'received')])
             ->with([
                 'customer:id,name,phone,address,city,pincode,lat,lng', 'technician:id,name', 'branch:id,name', 'serviceLocation:id,name',
                 'complaintType:id,name', 'customerProduct:id,product_id,model_no,brand_id,category_id,serial_no,purchase_date,warranty_type,warranty_expiry', 'customerProduct.product:id,model_name,brand_id',
@@ -68,7 +71,7 @@ class JobController extends Controller
     {
         $tz = app(TenantContext::class)->tenant()->timezone;
 
-        return $this->ok(collect(['unassigned', 'overdue', 'today', 'high', 'aged', 'no_location', 'feedback_pending'])->mapWithKeys(
+        return $this->ok(collect(['unassigned', 'overdue', 'today', 'high', 'aged', 'no_location', 'feedback_pending', 'part_to_order'])->mapWithKeys(
             fn ($name) => [$name => $this->filtered($request, ignoreStatus: true, ignoreQuick: true)->quick($name, $tz)->count()]
         ));
     }
@@ -179,7 +182,7 @@ class JobController extends Controller
             'technician:id,name,phone', 'creator:id,name', 'cancelRequester:id,name', 'feedbackTaker:id,name',
             'visits.technician:id,name', 'visits.actionTaken:id,name', 'visits.assistedStaff:id,name',
             'visits.inventoryUsage.item:id,code,name,type,unit_of_measure',
-            'images', 'voiceNotes.uploader:id,name', 'statusHistory.user:id,name',
+            'images', 'voiceNotes.uploader:id,name', 'statusHistory.user:id,name', 'parts',
             'invoice.payments.collector:id,name', 'review', 'parent:id,crm_call_id,status', 'followUps:id,parent_job_id,crm_call_id,status,scheduled_at',
         ])->findOrFail($id);
 
@@ -486,6 +489,7 @@ class JobController extends Controller
             ->when($request->boolean('today'), fn ($q) => $q->whereBetween('scheduled_at', [now($tz)->startOfDay()->utc(), now($tz)->endOfDay()->utc()]))
             // Same rule as the dashboard's "overdue" count: still open, visit date before today.
             ->when($request->boolean('overdue'), fn ($q) => $q->whereIn('status', ['open', 'pending'])->where('scheduled_at', '<', now($tz)->startOfDay()->utc()))
+            ->when($request->filled('part_order'), fn ($q) => $q->partOrder($request->string('part_order')->toString()))
             ->when(! $ignoreQuick && $request->filled('quick'), fn ($q) => $q->quick($request->string('quick')->toString(), $tz))
             ->search($request->string('search')->toString());
     }
