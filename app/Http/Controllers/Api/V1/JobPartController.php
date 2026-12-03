@@ -1,0 +1,62 @@
+<?php
+
+namespace App\Http\Controllers\Api\V1;
+
+use App\Http\Controllers\Controller;
+use App\Models\JobPart;
+use App\Models\ServiceJob;
+use App\Services\JobPartService;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Validation\Rule;
+
+/** Order part on the job page: the office records parts ordered for a job and what has arrived. */
+class JobPartController extends Controller
+{
+    public function __construct(private JobPartService $parts) {}
+
+    public function store(Request $request, int $id): JsonResponse
+    {
+        $job = ServiceJob::findOrFail($id);
+
+        return $this->created($this->parts->add($job, $this->validated($request), $request->user()), 'Part added.');
+    }
+
+    public function update(Request $request, int $id, int $partId): JsonResponse
+    {
+        $job = ServiceJob::findOrFail($id);
+        $part = $job->parts()->findOrFail($partId);
+
+        return $this->ok($this->parts->update($job, $part, $this->validated($request), $request->user()), 'Part updated.');
+    }
+
+    public function destroy(Request $request, int $id, int $partId): JsonResponse
+    {
+        $job = ServiceJob::findOrFail($id);
+        $this->parts->remove($job, $job->parts()->findOrFail($partId), $request->user());
+
+        return $this->ok(null, 'Part removed.');
+    }
+
+    /** The whole form is sent every time; only the part name is required. */
+    private function validated(Request $request): array
+    {
+        $qty = ['nullable', 'numeric', 'min:0', 'max:99999'];
+        $data = $request->validate([
+            'part_name' => ['required', 'string', 'max:150'],
+            // Left out, it is worked out from the quantities.
+            'status' => ['nullable', Rule::in(JobPart::STATUSES)],
+            'quantity_needed' => $qty,
+            'quantity_ordered' => $qty,
+            'quantity_received' => $qty,
+            'ordered_on' => ['nullable', 'date'],
+            'expected_on' => ['nullable', 'date'],
+            'received_on' => ['nullable', 'date', 'before_or_equal:today'],
+            'supplier' => ['nullable', 'string', 'max:150'],
+            'reference' => ['nullable', 'string', 'max:100'],
+        ], ['part_name.required' => 'Write which part is needed.']);
+        $data['part_name'] = trim($data['part_name']);
+
+        return $data + array_fill_keys(['status', 'quantity_needed', 'quantity_ordered', 'quantity_received', 'ordered_on', 'expected_on', 'received_on', 'supplier', 'reference'], null);
+    }
+}

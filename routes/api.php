@@ -22,6 +22,7 @@ use App\Http\Controllers\Api\V1\InventoryController;
 use App\Http\Controllers\Api\V1\InvoiceController;
 use App\Http\Controllers\Api\V1\JobController;
 use App\Http\Controllers\Api\V1\JobLocationController;
+use App\Http\Controllers\Api\V1\JobPartController;
 use App\Http\Controllers\Api\V1\MasterDataController;
 use App\Http\Controllers\Api\V1\NotificationController;
 use App\Http\Controllers\Api\V1\Portal\PortalController;
@@ -189,6 +190,11 @@ Route::prefix('v1')->group(function () {
         Route::middleware('can:jobs.approve_resume')->group(function () {
             Route::post('jobs/{id}/resume/approve', [JobController::class, 'approveResume'])->whereNumber('id');
             Route::post('jobs/{id}/resume/reject', [JobController::class, 'rejectResume'])->whereNumber('id');
+        });
+        Route::middleware('can:jobs.parts')->group(function () {
+            Route::post('jobs/{id}/parts', [JobPartController::class, 'store'])->whereNumber('id');
+            Route::patch('jobs/{id}/parts/{partId}', [JobPartController::class, 'update'])->whereNumber(['id', 'partId']);
+            Route::delete('jobs/{id}/parts/{partId}', [JobPartController::class, 'destroy'])->whereNumber(['id', 'partId']);
         });
         Route::middleware('can:jobs.manage')->group(function () {
             Route::post('jobs', [JobController::class, 'store']);
