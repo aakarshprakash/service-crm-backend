@@ -185,6 +185,27 @@ class ServiceExecutionTest extends TestCase
         $this->assertContains($laterToday->id, $todayIds);
     }
 
+    public function test_office_can_unassign_a_technician_except_during_a_visit(): void
+    {
+        ['tenant' => $tenant] = $this->makeTenant();
+        $coordinator = $this->makeUser($tenant, Role::Coordinator);
+        $tech = $this->makeUser($tenant, Role::Technician);
+        $job = $this->makeJob($tenant, $this->makeCustomer($tenant), $tech, ['status' => 'pending']);
+        $busy = $this->makeJob($tenant, $this->makeCustomer($tenant), $tech, ['status' => 'in_progress']);
+        $this->inTenant($tenant, fn () => \App\Models\JobVisit::create(['job_id' => $busy->id, 'technician_id' => $tech->id, 'status' => 'in_progress', 'service_type' => 'on_site', 'visit_date' => now()->toDateString(), 'start_time' => now()]));
+        $done = $this->makeJob($tenant, $this->makeCustomer($tenant), $tech, ['status' => 'completed']);
+
+        $this->actingAsUser($tech)->postJson("/api/v1/jobs/{$job->id}/unassign")->assertForbidden();
+
+        $this->actingAsUser($coordinator);
+        $this->postJson("/api/v1/jobs/{$job->id}/unassign")->assertOk()
+            ->assertJsonPath('data.assigned_technician_id', null)->assertJsonPath('data.status', 'pending');
+        $this->assertDatabaseHas('job_status_history', ['job_id' => $job->id, 'remarks' => "Unassigned from {$tech->name}"]);
+        $this->postJson("/api/v1/jobs/{$busy->id}/unassign")->assertStatus(422);
+        $this->postJson("/api/v1/jobs/{$done->id}/unassign")->assertStatus(422);
+        $this->assertDatabaseHas('service_jobs', ['id' => $busy->id, 'assigned_technician_id' => $tech->id]);
+    }
+
     public function test_follow_up_job_is_linked_to_parent(): void
     {
         ['tenant' => $tenant] = $this->makeTenant();

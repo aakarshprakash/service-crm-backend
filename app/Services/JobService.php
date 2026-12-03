@@ -80,6 +80,31 @@ class JobService
         return $job;
     }
 
+    /** Takes the job back from its technician. It keeps its status and visit date; the customer isn't messaged. */
+    public function unassign(ServiceJob $job, User $by): ServiceJob
+    {
+        $this->ensureNotFinal($job);
+        if ($job->activeVisit()->exists()) {
+            throw ValidationException::withMessages(['technician' => 'A visit is in progress. Close it before unassigning.']);
+        }
+        if (! $previous = $job->assigned_technician_id) {
+            return $job;
+        }
+        // The office decided to take the job back, so whoever gets it next doesn't wait for a resume approval.
+        if ($job->needs_resume_approval) {
+            $this->grantResume($job, $by);
+        }
+        $job->assigned_technician_id = null;
+        $job->save();
+        $old = User::inTenant()->find($previous);
+        $this->history($job, $job->status, $by->id, 'Unassigned'.($old ? " from {$old->name}" : ''));
+        if ($old) {
+            $this->notifications->notifyUser($old, 'job_unassigned', 'Job removed from you', "Job {$job->crm_call_id} is no longer assigned to you.", ['job_id' => $job->id]);
+        }
+
+        return $job;
+    }
+
     /**
      * Assigns the job to the least-loaded technician for its service location.
      *
