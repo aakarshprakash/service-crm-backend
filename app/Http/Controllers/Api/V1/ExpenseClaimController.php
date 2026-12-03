@@ -94,17 +94,49 @@ class ExpenseClaimController extends Controller
 
     public function index(Request $request): JsonResponse
     {
-        $rows = ExpenseClaim::query()
+        $request->validate([
+            'from' => ['nullable', 'date'],
+            'to' => ['nullable', 'date'],
+            'category_id' => ['nullable', 'integer'],
+            'paid_from' => ['nullable', Rule::in(ExpenseClaim::PAID_FROM)],
+            'role' => ['nullable', Rule::in(array_column(Role::cases(), 'value'))],
+        ]);
+        $rows = $this->filtered($request)
             ->when($request->filled('status'), fn ($q) => $q->whereIn('status', explode(',', $request->string('status'))))
-            ->when($request->filled('user_id'), fn ($q) => $q->where('user_id', $request->integer('user_id')))
             ->with(['user:id,name,role', 'category:id,name', 'job:id,crm_call_id', 'decider:id,name', 'cashClose:id,close_date,status'])
             ->orderByRaw("status = 'pending' desc")->orderByDesc('claim_date')->orderByDesc('id')
             ->paginate($this->perPage($request));
 
+        // Count and amount per status for the same filters, so each status tab shows what it holds.
+        $totals = $this->filtered($request)->groupBy('status')->selectRaw('status, COUNT(*) as count, SUM(amount) as amount')->get()
+            ->mapWithKeys(fn ($r) => [$r->status => ['count' => (int) $r->count, 'amount' => (int) $r->amount]]);
+
         return $this->paginated($rows, null, [
             'pending_count' => ExpenseClaim::where('status', 'pending')->count(),
             'pending_amount' => (int) ExpenseClaim::where('status', 'pending')->sum('amount'),
+            'totals' => collect(['pending', 'approved', 'rejected'])->mapWithKeys(fn ($s) => [$s => $totals[$s] ?? ['count' => 0, 'amount' => 0]]),
         ]);
+    }
+
+    /** Undo an approval: the booked expense is removed and the claim waits for a decision again. */
+    public function revert(Request $request, int $id): JsonResponse
+    {
+        $data = $request->validate(['reason' => ['required', 'string', 'min:3', 'max:300']], ['reason.required' => 'Give the reason for reverting.']);
+        $claim = $this->claims->revert(ExpenseClaim::findOrFail($id), $data['reason']);
+
+        return $this->ok($claim->load(['user:id,name', 'category:id,name']), 'Approval reverted. The claim is waiting for a decision again.');
+    }
+
+    /** The office's claim filters, apart from status. */
+    private function filtered(Request $request)
+    {
+        return ExpenseClaim::query()
+            ->when($request->filled('user_id'), fn ($q) => $q->where('user_id', $request->integer('user_id')))
+            ->when($request->filled('role'), fn ($q) => $q->whereHas('user', fn ($u) => $u->where('role', $request->string('role'))))
+            ->when($request->filled('category_id'), fn ($q) => $q->where('expense_category_id', $request->integer('category_id')))
+            ->when($request->filled('paid_from'), fn ($q) => $q->where('paid_from', $request->string('paid_from')))
+            ->when($request->filled('from'), fn ($q) => $q->whereDate('claim_date', '>=', $request->date('from')))
+            ->when($request->filled('to'), fn ($q) => $q->whereDate('claim_date', '<=', $request->date('to')));
     }
 
     public function approve(Request $request, int $id): JsonResponse

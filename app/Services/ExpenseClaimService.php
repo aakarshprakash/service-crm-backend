@@ -7,6 +7,7 @@ use App\Models\Expense;
 use App\Models\ExpenseClaim;
 use App\Models\Tenant;
 use App\Models\User;
+use App\Support\Audit;
 use App\Support\ImageOptimizer;
 use App\Support\Money;
 use Illuminate\Http\UploadedFile;
@@ -132,6 +133,46 @@ class ExpenseClaimService
             return $claim;
         });
         $this->notifyDecision($claim);
+
+        return $claim;
+    }
+
+    /**
+     * Undo an approval: the expense it booked is removed and the claim waits for a decision again. A cash
+     * claim stays deducted from the technician's cash (pending and approved claims both are), so their
+     * cash doesn't move. Refused while the booked expense sits in a closed office day.
+     */
+    public function revert(ExpenseClaim $claim, string $reason): ExpenseClaim
+    {
+        $claim = DB::transaction(function () use ($claim, $reason) {
+            $claim = ExpenseClaim::whereKey($claim->id)->lockForUpdate()->firstOrFail();
+            if ($claim->status !== 'approved') {
+                throw ValidationException::withMessages(['claim' => 'Only an approved expense claim can be reverted.']);
+            }
+            $expense = $claim->expense_id ? Expense::find($claim->expense_id) : null;
+            if ($expense) {
+                app(OfficeDayCloseService::class)->assertOpen($expense->expense_date->toDateString(), 'claim');
+            }
+
+            Audit::log('expense_claim.reverted', $claim, [
+                'reason' => $reason,
+                'amount' => $claim->amount,
+                'decided_by' => $claim->decided_by,
+                'expense_id' => $claim->expense_id,
+                'expense_date' => $expense?->expense_date->toDateString(),
+            ]);
+            $claim->update(['status' => 'pending', 'expense_id' => null, 'decided_by' => null, 'decided_at' => null, 'decision_note' => null]);
+            $expense?->delete();
+
+            return $claim;
+        });
+
+        $user = User::find($claim->user_id);
+        if ($user) {
+            $claim->loadMissing('category:id,name');
+            $this->notifications->notifyUser($user, 'expense_claim_decided', 'Expense claim reopened',
+                $this->money($claim).' · '.$claim->category?->name.' · back for approval', ['expense_claim_id' => $claim->id]);
+        }
 
         return $claim;
     }
