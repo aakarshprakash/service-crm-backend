@@ -118,6 +118,26 @@ class ExpenseClaimController extends Controller
         ]);
     }
 
+    /** The office corrects a claim still waiting for a decision (wrong amount, category or "paid from"). */
+    public function update(Request $request, int $id): JsonResponse
+    {
+        $tenant = app(TenantContext::class)->tenant();
+        $claim = ExpenseClaim::with('user:id,role')->findOrFail($id);
+        $data = $request->validate([
+            'expense_category_id' => ['required', 'integer', Rule::exists('expense_categories', 'id')->where('tenant_id', $tenant->id)],
+            'amount' => ['required', 'integer', 'min:100', 'max:10000000'],
+            'claim_date' => ['required', 'date_format:Y-m-d', 'before_or_equal:'.now($tenant->timezone)->toDateString()],
+            'paid_from' => ['required', Rule::in(ExpenseClaim::PAID_FROM)],
+            'description' => ['nullable', 'string', 'max:500'],
+        ], ['amount.min' => 'Enter an amount of at least 1.']);
+        if ($data['paid_from'] === 'cash_in_hand' && $claim->user?->role !== Role::Technician) {
+            throw ValidationException::withMessages(['paid_from' => 'Only technicians carry collected cash.']);
+        }
+        $claim = $this->claims->edit($claim, $data);
+
+        return $this->ok($claim->load(['user:id,name', 'category:id,name']), 'Expense claim updated.');
+    }
+
     /** Undo an approval: the booked expense is removed and the claim waits for a decision again. */
     public function revert(Request $request, int $id): JsonResponse
     {

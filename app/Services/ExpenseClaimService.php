@@ -27,16 +27,22 @@ class ExpenseClaimService
 
     public function submit(User $user, array $data): ExpenseClaim
     {
-        $claim = ExpenseClaim::create([
-            'user_id' => $user->id,
-            'job_id' => $data['job_id'] ?? null,
-            'expense_category_id' => $data['expense_category_id'],
-            'claim_date' => $data['claim_date'],
-            'amount' => $data['amount'],
-            'paid_from' => $data['paid_from'],
-            'description' => $data['description'] ?? null,
-            'status' => 'pending',
-        ]);
+        $claim = DB::transaction(function () use ($user, $data) {
+            if ($data['paid_from'] === 'cash_in_hand') {
+                $this->assertCashHeld($user, $data['claim_date'], (int) $data['amount']);
+            }
+
+            return ExpenseClaim::create([
+                'user_id' => $user->id,
+                'job_id' => $data['job_id'] ?? null,
+                'expense_category_id' => $data['expense_category_id'],
+                'claim_date' => $data['claim_date'],
+                'amount' => $data['amount'],
+                'paid_from' => $data['paid_from'],
+                'description' => $data['description'] ?? null,
+                'status' => 'pending',
+            ]);
+        });
 
         DB::afterCommit(function () use ($claim, $user) {
             $claim->load('category:id,name');
@@ -45,6 +51,97 @@ class ExpenseClaimService
         });
 
         return $claim;
+    }
+
+    /** "Collected cash" can't be more than the technician holds. Runs inside the saving transaction. */
+    private function assertCashHeld(User $user, string $date, int $amount): void
+    {
+        // The same lock a cash close takes, so two saves can't spend the same cash.
+        User::whereKey($user->id)->lockForUpdate()->first();
+        $this->assertWithin($user, $amount, app(CashCloseService::class)->spendableCash($user, $date));
+    }
+
+    private function assertWithin(User $user, int $amount, int $available): void
+    {
+        if ($amount <= max(0, $available)) {
+            return;
+        }
+        $money = Money::format(max(0, $available), Tenant::cached($user->tenant_id)->currency ?? 'INR');
+
+        throw ValidationException::withMessages(['paid_from' => "Only {$money} of collected cash is available for this. Choose “My own money”."]);
+    }
+
+    /**
+     * The office corrects a claim that is still waiting for a decision. One already deducted in a submitted cash
+     * close moves that close's expected cash with it; switching it to own money takes it out of the close.
+     */
+    public function edit(ExpenseClaim $claim, array $data): ExpenseClaim
+    {
+        $claim = DB::transaction(function () use ($claim, $data) {
+            // Same lock order as a cash close: the technician first.
+            $user = User::whereKey($claim->user_id)->lockForUpdate()->firstOrFail();
+            $claim = ExpenseClaim::whereKey($claim->id)->lockForUpdate()->firstOrFail();
+            $this->ensurePending($claim);
+            $before = $this->snapshot($claim);
+            $fromCash = $data['paid_from'] === 'cash_in_hand';
+            $amount = (int) $data['amount'];
+            $deducted = $claim->paid_from === 'cash_in_hand' ? $claim->amount : 0;
+            $extra = ($fromCash ? $amount : 0) - $deducted;
+            $moved = $data['claim_date'] !== $before['claim_date'];
+            $close = $claim->cash_close_id ? CashClose::whereKey($claim->cash_close_id)->lockForUpdate()->firstOrFail() : null;
+
+            if ($close) {
+                $day = $close->close_date->format('d M Y');
+                if ($close->status !== 'submitted' && ($extra !== 0 || $moved)) {
+                    throw ValidationException::withMessages(['claim' => "This expense was settled in the verified cash close of {$day}. Its amount, date and “paid from” can no longer change."]);
+                }
+                if ($data['claim_date'] > $close->close_date->toDateString()) {
+                    throw ValidationException::withMessages(['claim_date' => "This expense is in the cash close of {$day}, so its date can’t be later."]);
+                }
+                if ($extra > 0) {
+                    $available = min($close->expected_in_hand, app(CashCloseService::class)->cashInHand($user));
+                    $this->assertWithin($user, $amount, $deducted + max(0, $available));
+                }
+                if ($extra !== 0) {
+                    $close->total_expenses += $extra;
+                    $close->expected_in_hand -= $extra;
+                    $close->closing_balance = $close->expected_in_hand + $close->discrepancy_amount - $close->total_deposited;
+                    $close->save();
+                }
+            } elseif ($fromCash && ($extra > 0 || $moved)) {
+                // Release what this claim already holds, so it isn't counted against itself (rolled back if refused).
+                $claim->update(['paid_from' => 'own_money']);
+                $this->assertCashHeld($user, $data['claim_date'], $amount);
+            }
+
+            $claim->update([
+                'expense_category_id' => $data['expense_category_id'],
+                'claim_date' => $data['claim_date'],
+                'amount' => $amount,
+                'paid_from' => $data['paid_from'],
+                'description' => $data['description'] ?? null,
+                'cash_close_id' => $fromCash ? $claim->cash_close_id : null,
+            ]);
+            Audit::log('expense_claim.edited', $claim, ['before' => $before, 'after' => $this->snapshot($claim)]);
+
+            return $claim;
+        });
+
+        $user = User::find($claim->user_id);
+        if ($user) {
+            $claim->load('category:id,name');
+            $this->notifications->notifyUser($user, 'expense_claim_decided', 'Expense claim changed by the office',
+                $this->money($claim).' · '.$claim->category?->name.' · '.($claim->paid_from === 'cash_in_hand' ? 'from collected cash' : 'own money'),
+                ['expense_claim_id' => $claim->id]);
+        }
+
+        return $claim;
+    }
+
+    private function snapshot(ExpenseClaim $claim): array
+    {
+        return ['claim_date' => $claim->claim_date->toDateString()]
+            + $claim->only(['expense_category_id', 'amount', 'paid_from', 'description', 'cash_close_id']);
     }
 
     public function attachReceipt(ExpenseClaim $claim, UploadedFile $file): ExpenseClaim

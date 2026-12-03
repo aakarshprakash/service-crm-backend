@@ -137,6 +137,9 @@ class CashCloseService
             $opening = $this->carryForward($technician);
             $expected = $opening + $cash + $cheque - $expenses;
 
+            if (! $force && $expected < 0) {
+                throw ValidationException::withMessages(['date' => 'Your expense claims are more than the cash you collected. Withdraw the claim and add it again as “My own money”, or ask the office.']);
+            }
             if ($amountConfirmed !== $expected && blank($remarks)) {
                 throw ValidationException::withMessages(['remarks' => 'Explain the difference between the expected and actual amount.']);
             }
@@ -318,6 +321,24 @@ class CashCloseService
     public function cashInHand(User $technician): int
     {
         return $this->cashInHandFor([$technician->id])[$technician->id];
+    }
+
+    /**
+     * Cash a technician can still claim as spent on $date: what they hold now and, while that day is not yet
+     * closed, no more than they held by the end of it (its close would otherwise go below zero).
+     */
+    public function spendableCash(User $technician, string $date): int
+    {
+        $now = $this->cashInHand($technician);
+        if (CashClose::where('technician_id', $technician->id)->whereDate('close_date', '>=', $date)->exists()) {
+            return $now;
+        }
+        $until = $this->endOfDay(Tenant::cached($technician->tenant_id), $date);
+        $byThen = $this->carryForward($technician)
+            + (int) $this->unclosedPayments($technician, $until)->whereIn('method', self::IN_HAND)->sum('amount')
+            - (int) $this->unclosedClaims($technician, $date)->sum('amount');
+
+        return min($now, $byThen);
     }
 
     /**

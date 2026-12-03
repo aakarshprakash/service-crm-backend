@@ -292,6 +292,7 @@ Route::prefix('v1')->group(function () {
             Route::patch('incomes/{id}', [IncomeController::class, 'update'])->whereNumber('id');
             Route::delete('incomes/{id}', [IncomeController::class, 'destroy'])->whereNumber('id');
             Route::get('expense-claims', [ExpenseClaimController::class, 'index']);
+            Route::patch('expense-claims/{id}', [ExpenseClaimController::class, 'update'])->whereNumber('id');
             Route::post('expense-claims/{id}/approve', [ExpenseClaimController::class, 'approve'])->whereNumber('id');
             Route::post('expense-claims/approve-group', [ExpenseClaimController::class, 'approveGroup']);
             Route::post('expense-claims/{id}/reject', [ExpenseClaimController::class, 'reject'])->whereNumber('id');
