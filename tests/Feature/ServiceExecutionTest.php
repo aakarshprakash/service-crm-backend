@@ -164,6 +164,27 @@ class ServiceExecutionTest extends TestCase
         $this->postJson("/api/v1/jobs/{$done->id}/cancel", ['reason' => 'x'])->assertStatus(422);
     }
 
+    public function test_rescheduling_an_open_job_to_a_later_day_makes_it_pending(): void
+    {
+        ['tenant' => $tenant] = $this->makeTenant();
+        $tenant->update(['timezone' => 'Asia/Kolkata']);
+        $coordinator = $this->makeUser($tenant, Role::Coordinator);
+        $this->travelTo(\Carbon\CarbonImmutable::parse('2026-10-15 05:00:00', 'UTC')); // 10:30 IST
+        $today = ['scheduled_at' => '2026-10-15 06:30:00']; // 12:00 IST
+        $moved = $this->makeJob($tenant, $this->makeCustomer($tenant), null, $today);
+        $laterToday = $this->makeJob($tenant, $this->makeCustomer($tenant), null, $today);
+        $firstDate = $this->makeJob($tenant, $this->makeCustomer($tenant));
+        $this->actingAsUser($coordinator);
+
+        $this->patchJson("/api/v1/jobs/{$moved->id}/reschedule", ['scheduled_at' => '2026-10-16T11:00:00+05:30'])->assertOk()->assertJsonPath('data.status', 'pending');
+        $this->patchJson("/api/v1/jobs/{$laterToday->id}/reschedule", ['scheduled_at' => '2026-10-15T18:00:00+05:30'])->assertOk()->assertJsonPath('data.status', 'open');
+        $this->patchJson("/api/v1/jobs/{$firstDate->id}/reschedule", ['scheduled_at' => '2026-10-16T11:00:00+05:30'])->assertOk()->assertJsonPath('data.status', 'open');
+
+        $todayIds = array_column($this->getJson('/api/v1/jobs?quick=today')->assertOk()->json('data'), 'id');
+        $this->assertNotContains($moved->id, $todayIds);
+        $this->assertContains($laterToday->id, $todayIds);
+    }
+
     public function test_follow_up_job_is_linked_to_parent(): void
     {
         ['tenant' => $tenant] = $this->makeTenant();
