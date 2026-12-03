@@ -1,9 +1,9 @@
 name: CI/CD
 
-# Manual trigger only for now: an automatic push-to-main deploy on 2026-12-03
-# left the live public/ folder unreachable (blanket 403) in a way we couldn't
-# root-cause before restoring from backup. Switch back to `push: branches:
-# [main]` only once a deploy has been verified safe.
+# Manual trigger only (Actions tab -> Run workflow). An automatic push-to-main
+# deploy via cPanel's own "Git Version Control" UAPI left the live public/
+# folder unreachable on 2026-12-03 for a reason we couldn't pin down, so this
+# now does the deploy ourselves over SSH instead of using that cPanel feature.
 on:
   workflow_dispatch: {}
 
@@ -11,20 +11,49 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     concurrency: deploy-live
-    env:
-      HOST: ${{ secrets.CPANEL_HOST }}
-      AUTH: "cpanel bserv5a2:${{ secrets.CPANEL_TOKEN }}"
-      REPO: ${{ secrets.CPANEL_REPO_ROOT }}
     steps:
-      - name: Pull main into the cPanel repository
+      - name: Configure SSH
         run: |
-          out=$(curl -sS --fail -H "Authorization: $AUTH" --get "https://$HOST:2083/execute/VersionControl/update" \
-            --data-urlencode "repository_root=$REPO" --data-urlencode "branch=main")
-          echo "$out"
-          echo "$out" | grep -q '"status":1'
-      - name: Run .cpanel.yml deployment
+          mkdir -p ~/.ssh
+          echo "${{ secrets.SSH_KEY }}" > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+          ssh-keyscan -H servon.co.in >> ~/.ssh/known_hosts
+
+      - name: Deploy
         run: |
-          out=$(curl -sS --fail -H "Authorization: $AUTH" --get "https://$HOST:2083/execute/VersionControlDeployment/create" \
-            --data-urlencode "repository_root=$REPO")
-          echo "$out"
-          echo "$out" | grep -q '"status":1'
+          ssh -o StrictHostKeyChecking=no bserv5a2@servon.co.in << 'EOF'
+          set -e
+
+          REPO="/home1/bserv5a2/repositories/service-crm-backend"
+          DEPLOY="/home1/bserv5a2/ajclimatecare.servon.co.in"
+
+          echo "===== Pulling latest code ====="
+          cd "$REPO"
+          git pull origin main
+
+          echo "===== Syncing files ====="
+          rsync -av --delete \
+            --exclude=".git" \
+            --exclude=".github" \
+            --exclude=".env" \
+            --exclude="storage/" \
+            --exclude="bootstrap/cache/" \
+            --exclude="vendor/" \
+            --exclude="tests/" \
+            --exclude="auth.json" \
+            "$REPO/" "$DEPLOY/"
+
+          echo "===== Installing composer dependencies ====="
+          cd "$DEPLOY"
+          composer install --no-dev --prefer-dist --optimize-autoloader --no-interaction
+
+          echo "===== Running Laravel commands ====="
+          php artisan migrate --force
+          php artisan app:db-check
+          php artisan optimize:clear
+          php artisan optimize
+
+          chmod -R 775 storage bootstrap/cache
+
+          echo "===== Deployment completed ====="
+          EOF
