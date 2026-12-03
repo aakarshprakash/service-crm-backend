@@ -103,6 +103,16 @@ class CashCloseController extends Controller
         return $this->ok($close, 'Cash close verified.');
     }
 
+    /** Undo a handover made by mistake: the day goes back to not closed, and is closed again. */
+    public function revert(Request $request, int $id): JsonResponse
+    {
+        $data = $request->validate(['reason' => ['required', 'string', 'max:500']], ['reason.required' => 'Say why it is being reverted.']);
+        $close = CashClose::with('technician:id,name')->findOrFail($id);
+        $this->cash->revert($close, $data['reason'], $request->user());
+
+        return $this->ok(null, "Handover of {$close->close_date->format('j M Y')} reverted. {$close->technician?->name} can close that day again.");
+    }
+
     public function deposit(Request $request, int $id): JsonResponse
     {
         $data = $request->validate([

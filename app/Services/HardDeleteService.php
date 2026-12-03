@@ -9,8 +9,6 @@ use App\Models\Expense;
 use App\Models\ExpenseClaim;
 use App\Models\Income;
 use App\Models\Invoice;
-use App\Models\InventoryItem;
-use App\Models\InventoryTransaction;
 use App\Models\JobInventoryUsage;
 use App\Models\Payment;
 use App\Models\Payslip;
@@ -222,9 +220,8 @@ class HardDeleteService
             throw ValidationException::withMessages(['hard_delete' => 'This invoice belongs to a job. Delete the job to remove it.']);
         }
         $invoice->load('payments');
-        // Parts sold on the bill go back to the branch they were sold from.
-        InventoryTransaction::where('reference_type', 'invoice')->where('reference_id', $invoice->id)->where('type', 'sale')->get()
-            ->each(fn (InventoryTransaction $sale) => $this->inventory->adjust($sale->branch_id, InventoryItem::findOrFail($sale->item_id), abs((float) $sale->quantity), "Bill {$invoice->invoice_number} deleted", $by->id));
+        // Parts sold on the bill go back to the branch they were sold from (net of any returned when it was edited).
+        $this->inventory->returnInvoiceSales($invoice->id, "Bill {$invoice->invoice_number} deleted", $by->id);
         foreach ($invoice->payments as $payment) {
             $this->takeOutOfCashClose($payment);
         }

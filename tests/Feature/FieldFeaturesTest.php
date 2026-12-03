@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Enums\Role;
 use App\Models\ActionTakenOption;
+use App\Models\CashClose;
 use App\Models\Customer;
 use App\Models\Expense;
 use App\Models\ExpenseCategory;
@@ -110,6 +111,40 @@ class FieldFeaturesTest extends TestCase
         $this->getJson("/api/v1/accounts/cash-close/{$closeId}")->assertOk()
             ->assertJsonPath('data.close.expected_in_hand', 100000)->assertJsonPath('data.close.total_expenses', 0);
         $this->assertSame(0, $this->inTenant($tenant, fn () => Expense::count()));
+    }
+
+    public function test_office_decides_pending_claims_before_taking_the_cash(): void
+    {
+        ['tenant' => $tenant, 'tech' => $tech, 'admin' => $admin, 'job' => $job, 'category' => $category] = $this->setUpField();
+        $this->collectCash($tenant, $tech, $job, 100000);
+        $today = now($tenant->timezone)->toDateString();
+        $this->punchIn($tech);
+        $this->actingAsUser($tech);
+        $claim = ['expense_category_id' => $category->id, 'amount' => 30000, 'claim_date' => $today, 'paid_from' => 'cash_in_hand'];
+        $claimId = $this->postJson('/api/v1/my/expenses', $claim)->json('data.id');
+
+        // On the technician's behalf: not while the claim is undecided.
+        $this->actingAsUser($admin);
+        $onBehalf = ['date' => $today, 'amount_confirmed' => 70000, 'technician_id' => $tech->id];
+        $this->postJson('/api/v1/accounts/cash-close', $onBehalf)->assertStatus(422)->assertJsonValidationErrors('date');
+        $this->assertSame(0, $this->inTenant($tenant, fn () => CashClose::count()));
+        $this->postJson("/api/v1/expense-claims/{$claimId}/approve")->assertOk();
+        $this->postJson('/api/v1/accounts/cash-close', $onBehalf)->assertCreated()->assertJsonPath('data.expected_in_hand', 70000);
+
+        // The technician can still submit with a pending claim; verifying it waits for the decision.
+        $other = $this->makeUser($tenant, Role::Technician);
+        $this->collectCash($tenant, $other, $this->makeJob($tenant, $this->makeCustomer($tenant, ['phone' => '9822222222']), $other), 100000);
+        $this->punchIn($other);
+        $this->forgetGuards()->actingAsUser($other);
+        $otherClaim = $this->postJson('/api/v1/my/expenses', $claim)->assertCreated()->json('data.id');
+        $closeId = $this->postJson('/api/v1/accounts/cash-close', ['date' => $today, 'amount_confirmed' => 70000])->assertCreated()->json('data.id');
+
+        $this->forgetGuards()->actingAsUser($admin);
+        $this->patchJson("/api/v1/accounts/cash-close/{$closeId}/verify", ['amount_verified' => 70000])
+            ->assertStatus(422)->assertJsonValidationErrors('amount_verified');
+        // Rejected: the money is owed again.
+        $this->postJson("/api/v1/expense-claims/{$otherClaim}/reject", ['note' => 'No bill'])->assertOk();
+        $this->patchJson("/api/v1/accounts/cash-close/{$closeId}/verify", ['amount_verified' => 100000])->assertOk()->assertJsonPath('data.discrepancy_amount', 0);
     }
 
     public function test_own_money_claim_needs_reimbursement_method_and_rules(): void

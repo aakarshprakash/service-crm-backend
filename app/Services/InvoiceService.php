@@ -9,10 +9,13 @@ use App\Models\JobVisit;
 use App\Models\ServiceJob;
 use App\Models\Tenant;
 use App\Models\UpiAccount;
+use App\Models\User;
+use App\Support\Audit;
 use App\Support\Gst;
 use App\Support\IndianStates;
 use App\Support\Money;
 use App\Support\QrCode;
+use App\Support\TenantContext;
 use App\Support\DocumentNumber;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Support\Facades\DB;
@@ -26,11 +29,12 @@ class InvoiceService
      * Create or refresh the job's invoice from all closed visits (FR-10.1):
      * Total Service Charge + Total Spare Charge = Total Charge.
      */
-    public function syncForJob(ServiceJob $job, ?bool $isGst = null, ?bool $pricesIncludeGst = null): ?Invoice
+    public function syncForJob(ServiceJob $job, ?bool $isGst = null, ?bool $pricesIncludeGst = null, ?JobVisit $closing = null): ?Invoice
     {
         // $isGst: the technician's choice for a new bill, so its number comes from the right series straight away.
         // $pricesIncludeGst: their choice of GST inclusive / exclusive for a new bill (else Settings → GST).
-        return DB::transaction(function () use ($job, $isGst, $pricesIncludeGst) {
+        // $closing: the visit being closed now.
+        return DB::transaction(function () use ($job, $isGst, $pricesIncludeGst, $closing) {
             $visits = $job->visits()->where('status', '!=', 'in_progress')->get();
             $service = (int) $visits->sum('labour_charge');
             $spare = (int) $visits->sum('spare_charge');
@@ -42,7 +46,8 @@ class InvoiceService
             }
             // Billed by the office with its own items: visits don't change it, and charges on a visit would be lost.
             if ($invoice && $invoice->items()->exists()) {
-                if ($total > 0) {
+                // Only the visit closing now counts: a bill edited by the office already took in the earlier visits' charges.
+                if ($closing ? (int) $closing->labour_charge + (int) $closing->spare_charge !== 0 : $total > 0) {
                     throw ValidationException::withMessages(['labour_charge' => "The office already billed this job (invoice {$invoice->invoice_number}). Close the visit without charges."]);
                 }
 
@@ -76,6 +81,39 @@ class InvoiceService
 
             return $invoice;
         });
+    }
+
+    /**
+     * Settings → Preferences → "Edit invoices": while on, accounts staff can change a bill's date, lines, discount
+     * and note. An admin switches it on or off with their password; it stays as set until switched again.
+     *
+     * @return array{enabled: bool, changed_at: ?string, changed_by: ?string}
+     */
+    public function editStatus(?Tenant $tenant = null): array
+    {
+        $tenant ??= app(TenantContext::class)->tenant();
+        $by = $tenant?->setting('invoice_edit.changed_by');
+
+        return [
+            'enabled' => (bool) $tenant?->setting('invoice_edit.enabled'),
+            'changed_at' => $tenant?->setting('invoice_edit.changed_at'),
+            'changed_by' => $by ? User::inTenant($tenant->id)->whereKey($by)->value('name') : null,
+        ];
+    }
+
+    public function setEditing(Tenant $tenant, bool $on, User $by): void
+    {
+        $settings = $tenant->mergedSettings();
+        $settings['invoice_edit'] = ['enabled' => $on, 'changed_by' => $by->id, 'changed_at' => now()->toIso8601String()];
+        $tenant->update(['settings' => $settings]);
+        Audit::log($on ? 'invoice_edit.enabled' : 'invoice_edit.disabled', $tenant);
+    }
+
+    public function assertEditable(): void
+    {
+        if (! $this->editStatus()['enabled']) {
+            throw ValidationException::withMessages(['invoice' => 'Editing invoices is switched off. An admin can switch it on under Settings → Preferences.']);
+        }
     }
 
     /**

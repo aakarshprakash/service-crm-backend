@@ -10,7 +10,10 @@ use App\Models\InvoiceItem;
 use App\Models\ServiceJob;
 use App\Models\Tenant;
 use App\Models\User;
+use App\Support\Audit;
 use App\Support\DocumentNumber;
+use App\Support\Money;
+use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -43,47 +46,36 @@ class WalkInBillService
                 throw ValidationException::withMessages(['items' => "This job already has invoice {$existing->invoice_number}."]);
             }
 
-            return $this->create(['customer_id' => $job->customer_id, 'branch_id' => $data['branch_id'] ?? $job->branch_id] + $data, $by, $job);
+            // The technician made the bill and took the money but forgot to record it: it goes in under their name,
+            // and what they collected is cash they hold, counted in their next cash close.
+            $technician = ! empty($data['for_technician']) ? $this->technicianOf($job) : null;
+
+            return $this->create(['customer_id' => $job->customer_id, 'branch_id' => $data['branch_id'] ?? $job->branch_id] + $data, $by, $job, $technician);
         });
     }
 
-    public function create(array $data, User $by, ?ServiceJob $job = null): Invoice
+    /** The job's technician: the one assigned, else whoever made its latest visit. */
+    public function technicianOf(ServiceJob $job): User
     {
-        $invoice = DB::transaction(function () use ($data, $by, $job) {
+        $technician = $job->technician
+            ?? User::find($job->visits()->whereNotNull('technician_id')->latest('id')->value('technician_id'));
+        if (! $technician || ! $technician->isTechnician()) {
+            throw ValidationException::withMessages(['for_technician' => 'This job has no technician to put the bill under.']);
+        }
+
+        return $technician;
+    }
+
+    public function create(array $data, User $by, ?ServiceJob $job = null, ?User $technician = null): Invoice
+    {
+        $invoice = DB::transaction(function () use ($data, $by, $job, $technician) {
             $tenant = Tenant::cached($by->tenant_id);
             $customer = $this->customer($data);
             $branchId = $data['branch_id'] ?? $by->branch_id ?? Branch::orderBy('id')->value('id');
 
-            $lines = [];
-            $service = 0;
-            $parts = 0;
-            foreach ($data['items'] as $i => $line) {
-                $qty = round((float) $line['quantity'], 3);
-                if ($line['type'] === 'part' && ! empty($line['item_id'])) {
-                    $item = InventoryItem::findOrFail($line['item_id']);
-                    $price = (int) ($line['unit_price'] ?? $item->unit_price);
-                    $description = trim($line['description'] ?? '') ?: "{$item->name} ({$item->code})";
-                } else {
-                    // A service, or a part typed in by name (not kept in stock, so nothing is taken out).
-                    $item = null;
-                    $price = (int) ($line['unit_price'] ?? 0);
-                    $description = trim($line['description'] ?? '');
-                    if ($description === '') {
-                        throw ValidationException::withMessages(["items.$i.description" => $line['type'] === 'part' ? 'Enter the part name.' : 'Describe the service.']);
-                    }
-                }
-                $total = (int) round($qty * $price);
-                $line['type'] === 'part' ? $parts += $total : $service += $total;
-                $lines[] = compact('item', 'qty', 'price', 'description', 'total') + ['type' => $line['type'], 'gst_rate' => $line['gst_rate'] ?? null];
-            }
-
+            ['lines' => $lines, 'service' => $service, 'parts' => $parts] = $this->lines($data['items']);
             $discount = (int) ($data['discount'] ?? 0);
-            if ($discount > $service + $parts) {
-                throw ValidationException::withMessages(['discount' => 'Discount can’t be more than the bill total.']);
-            }
-            if ($parts > 0 && ! $branchId) {
-                throw ValidationException::withMessages(['branch_id' => 'Choose the branch the parts are sold from.']);
-            }
+            $this->checkTotals($service, $parts, $discount, $branchId);
 
             $isGst = $data['is_gst'] ?? $this->invoices->startsAsGst($tenant, $job ? 'job_bills' : 'walkin_bills');
             if ($isGst && ! $tenant->gstin) {
@@ -108,20 +100,12 @@ class WalkInBillService
                 'total_amount' => $service + $parts - $discount,
                 'is_credit' => ($data['payment_method'] ?? null) === 'credit',
                 'notes' => $data['notes'] ?? null,
-                'created_by' => $by->id,
+                'created_by' => $technician?->id ?? $by->id,
                 'pay_token' => Str::random(48),
                 'generated_at' => now(),
             ]);
 
-            foreach ($lines as $l) {
-                InvoiceItem::create([
-                    'invoice_id' => $invoice->id, 'type' => $l['type'], 'item_id' => $l['item']?->id,
-                    'description' => mb_substr($l['description'], 0, 200), 'quantity' => $l['qty'], 'unit_price' => $l['price'], 'gst_rate' => $l['gst_rate'], 'total' => $l['total'],
-                ]);
-                if ($l['item']) {
-                    $this->inventory->sellForInvoice($invoice->id, $l['item'], $branchId, $l['qty'], $by->id);
-                }
-            }
+            $this->saveLines($invoice, $lines, $branchId, $by);
             $this->invoices->applyGst($invoice);
             $invoice->refreshPaymentTotals();
 
@@ -130,13 +114,14 @@ class WalkInBillService
             $paid = (int) ($data['amount_paid'] ?? 0);
             if ($method && $method !== 'credit' && $paid > 0) {
                 // Money taken at the office counter after today's office close would miss the count.
-                if (! $by->isTechnician()) {
+                // Money the technician took is with them: it reaches the office through their cash close.
+                if (! $by->isTechnician() && ! $technician) {
                     app(OfficeDayCloseService::class)->assertOpen(null, 'amount_paid');
                 }
                 $this->payments->recordOffline($invoice, $paid, $method, [
                     'reference_no' => $data['reference_no'] ?? null,
-                    'collected_by' => $by->id,
-                    'remarks' => $job ? 'Collected at office' : 'Walk-in counter',
+                    'collected_by' => $technician?->id ?? $by->id,
+                    'remarks' => $technician ? 'Collected by the technician (recorded by the office)' : ($job ? 'Collected at office' : 'Walk-in counter'),
                 ]);
             }
 
@@ -144,6 +129,115 @@ class WalkInBillService
         });
 
         return $invoice->fresh(['customer', 'items', 'payments', 'branch:id,name']);
+    }
+
+    /**
+     * Edit a bill (only while Settings → Preferences → Edit invoices is on): its date, lines, discount and note.
+     * Parts it sold go back to stock and the new lines are taken out again. A job's bill made from the technician's
+     * visits becomes the office's own bill with these lines. The total can't fall below what has been paid, and the
+     * bill keeps its number and its GST / non-GST type (changed with "Change GST").
+     */
+    public function update(Invoice $invoice, array $data, User $by): Invoice
+    {
+        $invoice = DB::transaction(function () use ($invoice, $data, $by) {
+            $invoice = Invoice::whereKey($invoice->id)->lockForUpdate()->firstOrFail();
+            $tenant = Tenant::cached($invoice->tenant_id);
+            $before = ['date' => $invoice->generated_at?->timezone($tenant->timezone)->toDateString(), 'total' => $invoice->total_amount,
+                'discount' => $invoice->discount_amount, 'lines' => $invoice->items()->count() ?: 'from visits'];
+            $branchId = $data['branch_id'] ?? $invoice->branch_id ?? Branch::orderBy('id')->value('id');
+            ['lines' => $lines, 'service' => $service, 'parts' => $parts] = $this->lines($data['items']);
+            $discount = (int) ($data['discount'] ?? 0);
+            $this->checkTotals($service, $parts, $discount, $branchId);
+
+            $this->inventory->returnInvoiceSales($invoice->id, "Bill {$invoice->invoice_number} edited", $by->id);
+            $invoice->items()->delete();
+            $this->saveLines($invoice, $lines, $branchId, $by);
+
+            // The day changes; the time of day stays (never later than now).
+            $was = ($invoice->generated_at ?? $invoice->created_at ?? now())->timezone($tenant->timezone);
+            $at = CarbonImmutable::parse($data['invoice_date'].' '.$was->format('H:i:s'), $tenant->timezone);
+            $invoice->fill([
+                'branch_id' => $branchId,
+                'total_service_charge' => $service,
+                'total_spare_charge' => $parts,
+                'discount_amount' => $discount,
+                'total_amount' => $service + $parts - $discount,
+                'notes' => $data['notes'] ?? null,
+                'generated_at' => ($at->isFuture() ? CarbonImmutable::now() : $at)->utc(),
+            ])->save();
+            $this->invoices->applyGst($invoice);
+            $invoice->refreshPaymentTotals();
+            if ($invoice->paid_amount > $invoice->total_amount) {
+                $currency = $tenant->currency ?? 'INR';
+                throw ValidationException::withMessages(['items' => 'The new total, '.Money::format($invoice->total_amount, $currency).', is less than the '
+                    .Money::format($invoice->paid_amount, $currency).' already paid. Keep the total at that or more, or delete a receipt first.']);
+            }
+            Audit::log('invoice.edited', $invoice, ['before' => $before, 'after' => [
+                'date' => $data['invoice_date'], 'total' => $invoice->total_amount, 'discount' => $discount, 'lines' => count($lines),
+            ]]);
+
+            return $invoice;
+        });
+
+        return $invoice->fresh(['customer', 'items', 'payments', 'branch:id,name']);
+    }
+
+    /**
+     * The bill's lines from what was typed: a part picked from stock (priced from the item unless typed), or a
+     * service or part typed in by name.
+     *
+     * @return array{lines: list<array>, service: int, parts: int}
+     */
+    private function lines(array $items): array
+    {
+        $lines = [];
+        $service = 0;
+        $parts = 0;
+        foreach ($items as $i => $line) {
+            $qty = round((float) $line['quantity'], 3);
+            if ($line['type'] === 'part' && ! empty($line['item_id'])) {
+                $item = InventoryItem::findOrFail($line['item_id']);
+                $price = (int) ($line['unit_price'] ?? $item->unit_price);
+                $description = trim($line['description'] ?? '') ?: "{$item->name} ({$item->code})";
+            } else {
+                // A service, or a part typed in by name (not kept in stock, so nothing is taken out).
+                $item = null;
+                $price = (int) ($line['unit_price'] ?? 0);
+                $description = trim($line['description'] ?? '');
+                if ($description === '') {
+                    throw ValidationException::withMessages(["items.$i.description" => $line['type'] === 'part' ? 'Enter the part name.' : 'Describe the service.']);
+                }
+            }
+            $total = (int) round($qty * $price);
+            $line['type'] === 'part' ? $parts += $total : $service += $total;
+            $lines[] = compact('item', 'qty', 'price', 'description', 'total') + ['type' => $line['type'], 'gst_rate' => $line['gst_rate'] ?? null];
+        }
+
+        return compact('lines', 'service', 'parts');
+    }
+
+    private function checkTotals(int $service, int $parts, int $discount, ?int $branchId): void
+    {
+        if ($discount > $service + $parts) {
+            throw ValidationException::withMessages(['discount' => 'Discount can’t be more than the bill total.']);
+        }
+        if ($parts > 0 && ! $branchId) {
+            throw ValidationException::withMessages(['branch_id' => 'Choose the branch the parts are sold from.']);
+        }
+    }
+
+    /** Saves the lines on the bill and takes parts picked from stock out of the branch. */
+    private function saveLines(Invoice $invoice, array $lines, ?int $branchId, User $by): void
+    {
+        foreach ($lines as $l) {
+            InvoiceItem::create([
+                'invoice_id' => $invoice->id, 'type' => $l['type'], 'item_id' => $l['item']?->id,
+                'description' => mb_substr($l['description'], 0, 200), 'quantity' => $l['qty'], 'unit_price' => $l['price'], 'gst_rate' => $l['gst_rate'], 'total' => $l['total'],
+            ]);
+            if ($l['item']) {
+                $this->inventory->sellForInvoice($invoice->id, $l['item'], $branchId, $l['qty'], $by->id);
+            }
+        }
     }
 
     private function customer(array $data): Customer
