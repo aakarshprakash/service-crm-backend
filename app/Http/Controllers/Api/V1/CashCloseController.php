@@ -26,7 +26,7 @@ class CashCloseController extends Controller
         $technician = $this->technician($request);
         $date = $request->input('date', now(app(TenantContext::class)->tenant()->timezone)->toDateString());
 
-        return $this->ok($this->cash->summary($technician, $date));
+        return $this->ok($this->cash->summary($technician, $date, $request->user()->can('expenses.manage')));
     }
 
     /** FR-15.2 technician submits; FR-15.4 admin may force-close for a technician. */
@@ -58,7 +58,7 @@ class CashCloseController extends Controller
             ->when($request->filled('technician_id'), fn ($q) => $q->where('technician_id', $request->integer('technician_id')))
             ->when($request->filled('from'), fn ($q) => $q->whereDate('close_date', '>=', $request->date('from')))
             ->when($request->filled('to'), fn ($q) => $q->whereDate('close_date', '<=', $request->date('to')))
-            ->when($request->boolean('discrepancy'), fn ($q) => $q->where(fn ($w) => $w->where('discrepancy_amount', '!=', 0)->orWhereColumn('amount_confirmed', '!=', 'expected_in_hand')))
+            ->when($request->boolean('discrepancy'), fn ($q) => $q->where(fn ($w) => $w->where('discrepancy_amount', '!=', 0)->orWhereRaw('amount_confirmed <> CASE WHEN expected_in_hand > 0 THEN expected_in_hand ELSE 0 END')))
             ->orderByDesc('close_date')->orderByDesc('id')
             ->paginate($this->perPage($request));
 

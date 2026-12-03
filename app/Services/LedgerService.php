@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\CashAdvance;
 use App\Models\CashDeposit;
 use App\Models\Expense;
 use App\Models\Income;
@@ -106,7 +107,8 @@ class LedgerService
         // Contra entries: into the bank from cash, or the other way round.
         $toBank = (int) FundTransfer::query()->where('direction', 'cash_to_bank')->whereBetween('transfer_date', [$from, $to])->sum('amount')
             + (int) CashDeposit::query()->where('deposited_to', 'bank')->whereBetween('deposit_date', [$from, $to])->sum('amount');
-        $toCash = (int) FundTransfer::query()->where('direction', 'bank_to_cash')->whereBetween('transfer_date', [$from, $to])->sum('amount');
+        $toCash = (int) FundTransfer::query()->where('direction', 'bank_to_cash')->whereBetween('transfer_date', [$from, $to])->sum('amount')
+            + (int) CashAdvance::query()->where('method', '!=', 'cash')->whereBetween('given_on', [$from, $to])->sum('amount');
         $moved = $book === 'bank' ? $toBank - $toCash : $toCash - $toBank;
         // Office cash counts that came out short or extra are posted to the cash book.
         $counts = $book === 'cash' ? (int) OfficeDayClose::query()->whereBetween('close_date', [$from, $to])->sum('difference') : 0;
@@ -204,6 +206,19 @@ class LedgerService
             'out' => $book === 'cash' ? (int) $d->amount : 0,
         ]);
 
+        // An advance paid to a technician from the bank: it leaves the bank and becomes cash they hold. A cash advance
+        // stays in the cash book (the drawer to the technician), so it moves nothing.
+        $advances = $this->bankAdvances($from, $to)->map(fn (CashAdvance $a) => [
+            'at' => $a->given_on->format('Y-m-d').' 12:30',
+            'type' => 'transfer',
+            'ref' => $a->reference_no,
+            'particulars' => 'Paid to '.($a->technician?->name ?? 'technician'),
+            'method' => 'contra',
+            'link' => ['technician_id' => $a->technician_id],
+            'in' => $book === 'cash' ? (int) $a->amount : 0,
+            'out' => $book === 'bank' ? (int) $a->amount : 0,
+        ]);
+
         // A short or extra office cash count is posted to the cash book, so the book keeps agreeing with the drawer.
         $counts = $book !== 'cash' ? collect() : $this->countDifferences($from, $to)->map(fn (OfficeDayClose $c) => [
             'at' => $c->close_date->format('Y-m-d').' 23:59',
@@ -216,7 +231,7 @@ class LedgerService
             'out' => max(0, -$c->difference),
         ]);
 
-        return $receipts->concat($manual)->concat($expenses)->concat($transfers)->concat($deposits)->concat($counts)->sortBy('at')->values();
+        return $receipts->concat($manual)->concat($expenses)->concat($transfers)->concat($deposits)->concat($advances)->concat($counts)->sortBy('at')->values();
     }
 
     /** Office day closes whose count didn't match, between local dates. */
@@ -228,6 +243,13 @@ class LedgerService
     private static function countParticulars(OfficeDayClose $c): string
     {
         return 'Office cash count '.($c->difference < 0 ? 'short' : 'extra').($c->remarks ? ': '.$c->remarks : '');
+    }
+
+    /** Advances paid to technicians from the bank (UPI, transfer, cheque), between local dates. */
+    private function bankAdvances(string $from, string $to): Collection
+    {
+        return CashAdvance::query()->where('method', '!=', 'cash')->whereBetween('given_on', [$from, $to])
+            ->with('technician:id,name')->orderBy('given_on')->orderBy('id')->get();
     }
 
     /** Technicians' cash-close deposits made straight into the bank, between local dates. */
@@ -262,6 +284,7 @@ class LedgerService
         $transfers = collect();
         $deposits = collect();
         $handovers = collect();
+        $advances = collect();
         $counts = collect();
         if ($start <= $to) {
             [$utcStart, $utcEnd] = $this->books->bounds($start, $to, $tz);
@@ -338,6 +361,9 @@ class LedgerService
             // Cash technicians handed to the office: it stays cash, so it is shown for information and changes no total.
             $handovers = CashDeposit::query()->where('deposited_to', 'office')->whereBetween('deposit_date', [$start, $to])
                 ->with('technician:id,name')->orderBy('id')->get()->groupBy(fn (CashDeposit $d) => $d->deposit_date->format('Y-m-d'));
+            // Advances to technicians: from the bank they move money into cash; in cash they only change hands.
+            $advances = CashAdvance::query()->whereBetween('given_on', [$start, $to])->with('technician:id,name')->orderBy('id')->get()
+                ->groupBy(fn (CashAdvance $a) => $a->given_on->format('Y-m-d'));
             $counts = $this->countDifferences($start, $to)->keyBy(fn (OfficeDayClose $c) => $c->close_date->format('Y-m-d'));
         }
 
@@ -365,6 +391,7 @@ class LedgerService
                     return [
                         'party' => $key === 'online' ? 'Paid online' : ($key === 'office' ? 'Office counter' : ($rows->first()['collector'] ?? 'Staff')),
                         'kind' => $key === 'online' || $key === 'office' ? $key : 'staff',
+                        'user_id' => str_starts_with((string) $key, 'u') ? (int) substr((string) $key, 1) : null,
                         'lines' => $lines->all(),
                         'cash' => $sum($lines, 'cash'),
                         'bank' => $sum($lines, 'bank'),
@@ -376,6 +403,8 @@ class LedgerService
                     $first = $rows->first();
                     $lines = $rows->map(fn (Expense $e) => [
                         'expense_id' => $e->id,
+                        'user_id' => $e->user_id,
+                        'user' => $e->user?->name,
                         'category' => $e->category?->name ?? 'Expense',
                         'description' => $e->description,
                         'ref' => $e->reference_no,
@@ -403,12 +432,24 @@ class LedgerService
                 'bank_out' => $t->direction === 'bank_to_cash' ? (int) $t->amount : 0,
             ])->concat(collect($deposits[$d] ?? [])->map(fn (CashDeposit $dep) => [
                 'transfer_id' => null,
+                'technician_id' => $dep->technician_id,
+                'technician' => $dep->technician?->name,
                 'particulars' => 'Cash deposited in bank by '.($dep->technician?->name ?? 'technician'),
                 'ref' => $dep->reference_no,
                 'cash_in' => 0,
                 'bank_in' => (int) $dep->amount,
                 'cash_out' => (int) $dep->amount,
                 'bank_out' => 0,
+            ]))->concat(collect($advances[$d] ?? [])->filter(fn (CashAdvance $a) => $a->fromBank())->map(fn (CashAdvance $a) => [
+                'transfer_id' => null,
+                'technician_id' => $a->technician_id,
+                'technician' => $a->technician?->name,
+                'particulars' => 'Paid to '.($a->technician?->name ?? 'technician'),
+                'ref' => $a->reference_no,
+                'cash_in' => (int) $a->amount,
+                'bank_in' => 0,
+                'cash_out' => 0,
+                'bank_out' => (int) $a->amount,
             ]))->values();
 
             // The office cash count's shortfall or excess: cash only, nothing moves in the bank.
@@ -440,6 +481,13 @@ class LedgerService
                 'payments' => $out->all(),
                 'transfers' => $contra->all(),
                 'adjustments' => $adjustments,
+                // Cash advances from the drawer: they change hands inside the cash book, so they change no total.
+                'advances' => collect($advances[$d] ?? [])->reject(fn (CashAdvance $a) => $a->fromBank())->map(fn (CashAdvance $a) => [
+                    'technician_id' => $a->technician_id,
+                    'technician' => $a->technician?->name ?? 'Technician',
+                    'amount' => (int) $a->amount,
+                    'note' => $a->note,
+                ])->values()->all(),
                 'handovers' => collect($handovers[$d] ?? [])->groupBy('technician_id')->map(fn ($rows) => [
                     'technician_id' => $rows->first()->technician_id,
                     'technician' => $rows->first()->technician?->name ?? 'Technician',

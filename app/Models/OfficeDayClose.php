@@ -12,11 +12,11 @@ class OfficeDayClose extends Model
 {
     use Auditable, BelongsToTenant;
 
-    public const FLOWS = ['counter_receipts', 'other_income', 'from_technicians', 'from_bank', 'cash_expenses', 'to_bank'];
+    public const FLOWS = ['counter_receipts', 'other_income', 'from_technicians', 'from_bank', 'cash_expenses', 'to_bank', 'advances'];
 
     protected $fillable = [
         'close_date', 'period_from', 'opening_cash', 'counter_receipts', 'other_income', 'from_technicians', 'from_bank',
-        'cash_expenses', 'to_bank', 'expected_cash', 'counted_cash', 'difference', 'remarks', 'closed_by',
+        'cash_expenses', 'to_bank', 'advances', 'expected_cash', 'counted_cash', 'difference', 'remarks', 'closed_by',
     ];
 
     protected function casts(): array
@@ -31,6 +31,7 @@ class OfficeDayClose extends Model
             'from_bank' => 'integer',
             'cash_expenses' => 'integer',
             'to_bank' => 'integer',
+            'advances' => 'integer',
             'expected_cash' => 'integer',
             'counted_cash' => 'integer',
             'difference' => 'integer',

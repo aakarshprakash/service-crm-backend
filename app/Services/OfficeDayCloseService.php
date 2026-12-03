@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Enums\Role;
+use App\Models\CashAdvance;
 use App\Models\CashDeposit;
 use App\Models\Expense;
 use App\Models\ExpenseClaim;
@@ -126,6 +127,8 @@ class OfficeDayCloseService
             ->whereNotIn('id', $fromCollections)->sum('amount');
 
         $transfers = FundTransfer::query()->whereBetween('transfer_date', [$from, $to])->get(['direction', 'amount']);
+        // Advances handed to technicians out of the drawer (advances from the bank never touch it).
+        $advances = (int) CashAdvance::query()->where('method', 'cash')->whereBetween('given_on', [$from, $to])->sum('amount');
 
         return [
             'counter_receipts' => $counter,
@@ -134,6 +137,7 @@ class OfficeDayCloseService
             'from_bank' => (int) $transfers->where('direction', 'bank_to_cash')->sum('amount'),
             'cash_expenses' => $expenses,
             'to_bank' => (int) $transfers->where('direction', 'cash_to_bank')->sum('amount'),
+            'advances' => $advances,
         ];
     }
 
@@ -141,7 +145,7 @@ class OfficeDayCloseService
     private static function expected(int $opening, array $flows): int
     {
         return $opening + $flows['counter_receipts'] + $flows['other_income'] + $flows['from_technicians'] + $flows['from_bank']
-            - $flows['cash_expenses'] - $flows['to_bank'];
+            - $flows['cash_expenses'] - $flows['to_bank'] - ($flows['advances'] ?? 0);
     }
 
     /** What closing $date would look like, or the close already made for it. */

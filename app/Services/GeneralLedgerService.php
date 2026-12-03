@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\CashAdvance;
 use App\Models\CashDeposit;
 use App\Models\Customer;
 use App\Models\Expense;
@@ -346,6 +347,12 @@ class GeneralLedgerService
                     'number' => $d->reference_no, 'narration' => 'Cash deposited in bank by '.($d->technician?->name ?? 'technician'),
                     'link' => ['cash_close_id' => $d->cash_close_id],
                     'lines' => [['account' => 'bank', 'amount' => (int) $d->amount], ['account' => 'cash', 'amount' => -(int) $d->amount]]]));
+            // An advance to a technician paid from the bank: bank into cash the technician holds.
+            CashAdvance::query()->where('method', '!=', 'cash')->whereBetween('given_on', [$start, $to])->with('technician:id,name')->orderBy('given_on')->orderBy('id')->get()
+                ->each(fn (CashAdvance $a) => $out->push(['date' => $a->given_on->format('Y-m-d'), 'at' => $a->given_on->format('Y-m-d').' 12:30', 'type' => 'contra',
+                    'number' => $a->reference_no, 'narration' => 'Paid to '.($a->technician?->name ?? 'technician'),
+                    'link' => ['technician_id' => $a->technician_id],
+                    'lines' => [['account' => 'cash', 'amount' => (int) $a->amount], ['account' => 'bank', 'amount' => -(int) $a->amount]]]));
         }
 
         if (isset($want['counts'])) {
@@ -457,6 +464,9 @@ class GeneralLedgerService
         $deposited = (int) CashDeposit::query()->where('deposited_to', 'bank')->whereBetween('deposit_date', [$start, $to])->sum('amount');
         $post('bank', $deposited);
         $post('cash', -$deposited);
+        $advanced = (int) CashAdvance::query()->where('method', '!=', 'cash')->whereBetween('given_on', [$start, $to])->sum('amount');
+        $post('cash', $advanced);
+        $post('bank', -$advanced);
 
         // Shortfalls and excesses are posted separately, so both show in the debit and credit columns.
         foreach (OfficeDayClose::query()->where('difference', '!=', 0)->whereBetween('close_date', [$start, $to])->pluck('difference') as $d) {

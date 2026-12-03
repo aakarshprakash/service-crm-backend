@@ -27,11 +27,8 @@ class ExpenseClaimService
 
     public function submit(User $user, array $data): ExpenseClaim
     {
+        // A technician's expense can be more than they hold: the office then owes them the difference.
         $claim = DB::transaction(function () use ($user, $data) {
-            if ($data['paid_from'] === 'cash_in_hand') {
-                $this->assertCashHeld($user, $data['claim_date'], (int) $data['amount']);
-            }
-
             return ExpenseClaim::create([
                 'user_id' => $user->id,
                 'job_id' => $data['job_id'] ?? null,
@@ -53,27 +50,9 @@ class ExpenseClaimService
         return $claim;
     }
 
-    /** "Collected cash" can't be more than the technician holds. Runs inside the saving transaction. */
-    private function assertCashHeld(User $user, string $date, int $amount): void
-    {
-        // The same lock a cash close takes, so two saves can't spend the same cash.
-        User::whereKey($user->id)->lockForUpdate()->first();
-        $this->assertWithin($user, $amount, app(CashCloseService::class)->spendableCash($user, $date));
-    }
-
-    private function assertWithin(User $user, int $amount, int $available): void
-    {
-        if ($amount <= max(0, $available)) {
-            return;
-        }
-        $money = Money::format(max(0, $available), Tenant::cached($user->tenant_id)->currency ?? 'INR');
-
-        throw ValidationException::withMessages(['paid_from' => "Only {$money} of collected cash is available for this. Choose “My own money”."]);
-    }
-
     /**
      * The office corrects a claim that is still waiting for a decision. One already deducted in a submitted cash
-     * close moves that close's expected cash with it; switching it to own money takes it out of the close.
+     * close moves that close's expected cash with it.
      */
     public function edit(ExpenseClaim $claim, array $data): ExpenseClaim
     {
@@ -83,7 +62,7 @@ class ExpenseClaimService
             $claim = ExpenseClaim::whereKey($claim->id)->lockForUpdate()->firstOrFail();
             $this->ensurePending($claim);
             $before = $this->snapshot($claim);
-            $fromCash = $data['paid_from'] === 'cash_in_hand';
+            $fromCash = $claim->paid_from === 'cash_in_hand';
             $amount = (int) $data['amount'];
             $deducted = $claim->paid_from === 'cash_in_hand' ? $claim->amount : 0;
             $extra = ($fromCash ? $amount : 0) - $deducted;
@@ -93,14 +72,10 @@ class ExpenseClaimService
             if ($close) {
                 $day = $close->close_date->format('d M Y');
                 if ($close->status !== 'submitted' && ($extra !== 0 || $moved)) {
-                    throw ValidationException::withMessages(['claim' => "This expense was settled in the verified cash close of {$day}. Its amount, date and “paid from” can no longer change."]);
+                    throw ValidationException::withMessages(['claim' => "This expense was settled in the verified cash close of {$day}. Its amount and date can no longer change."]);
                 }
                 if ($data['claim_date'] > $close->close_date->toDateString()) {
                     throw ValidationException::withMessages(['claim_date' => "This expense is in the cash close of {$day}, so its date can’t be later."]);
-                }
-                if ($extra > 0) {
-                    $available = min($close->expected_in_hand, app(CashCloseService::class)->cashInHand($user));
-                    $this->assertWithin($user, $amount, $deducted + max(0, $available));
                 }
                 if ($extra !== 0) {
                     $close->total_expenses += $extra;
@@ -108,19 +83,13 @@ class ExpenseClaimService
                     $close->closing_balance = $close->expected_in_hand + $close->discrepancy_amount - $close->total_deposited;
                     $close->save();
                 }
-            } elseif ($fromCash && ($extra > 0 || $moved)) {
-                // Release what this claim already holds, so it isn't counted against itself (rolled back if refused).
-                $claim->update(['paid_from' => 'own_money']);
-                $this->assertCashHeld($user, $data['claim_date'], $amount);
             }
 
             $claim->update([
                 'expense_category_id' => $data['expense_category_id'],
                 'claim_date' => $data['claim_date'],
                 'amount' => $amount,
-                'paid_from' => $data['paid_from'],
                 'description' => $data['description'] ?? null,
-                'cash_close_id' => $fromCash ? $claim->cash_close_id : null,
             ]);
             Audit::log('expense_claim.edited', $claim, ['before' => $before, 'after' => $this->snapshot($claim)]);
 
@@ -131,7 +100,7 @@ class ExpenseClaimService
         if ($user) {
             $claim->load('category:id,name');
             $this->notifications->notifyUser($user, 'expense_claim_decided', 'Expense claim changed by the office',
-                $this->money($claim).' · '.$claim->category?->name.' · '.($claim->paid_from === 'cash_in_hand' ? 'from collected cash' : 'own money'),
+                $this->money($claim).' · '.$claim->category?->name,
                 ['expense_claim_id' => $claim->id]);
         }
 
@@ -142,6 +111,49 @@ class ExpenseClaimService
     {
         return ['claim_date' => $claim->claim_date->toDateString()]
             + $claim->only(['expense_category_id', 'amount', 'paid_from', 'description', 'cash_close_id']);
+    }
+
+    /**
+     * The office records a technician's spending as an approved claim. It can go straight onto a handover that is
+     * still waiting to be checked; otherwise it comes off the next one.
+     */
+    public function recordForStaff(User $staff, array $data, User $by): ExpenseClaim
+    {
+        return DB::transaction(function () use ($staff, $data, $by) {
+            $close = null;
+            if ($data['paid_from'] === 'cash_in_hand' && ! empty($data['cash_close_id'])) {
+                User::whereKey($staff->id)->lockForUpdate()->first();
+                $close = CashClose::where('technician_id', $staff->id)->whereKey($data['cash_close_id'])->lockForUpdate()->first();
+                $latest = CashClose::where('technician_id', $staff->id)->orderByDesc('close_date')->orderByDesc('id')->value('id');
+                if (! $close || $close->status !== 'submitted' || $close->id !== $latest) {
+                    throw ValidationException::withMessages(['claim' => 'This handover can no longer be changed. Refresh and try again.']);
+                }
+                if ($data['claim_date'] > $close->close_date->toDateString()) {
+                    throw ValidationException::withMessages(['claim_date' => 'Pick a date on or before '.$close->close_date->format('j M Y').', the day of this handover.']);
+                }
+            }
+
+            $claim = ExpenseClaim::create([
+                'user_id' => $staff->id,
+                'expense_category_id' => $data['expense_category_id'],
+                'claim_date' => $data['claim_date'],
+                'amount' => $data['amount'],
+                'paid_from' => $data['paid_from'],
+                'paid_by' => $data['paid_by'] ?? null,
+                'description' => $data['description'] ?? null,
+                'status' => 'pending',
+                'cash_close_id' => $close?->id,
+            ]);
+            if ($close) {
+                $close->total_expenses += $claim->amount;
+                $close->expected_in_hand -= $claim->amount;
+                $close->closing_balance = $close->expected_in_hand + $close->discrepancy_amount - $close->total_deposited;
+                $close->save();
+            }
+            Audit::log('expense_claim.added_by_office', $claim, ['technician_id' => $staff->id, 'amount' => $claim->amount, 'paid_from' => $claim->paid_from]);
+
+            return $this->approve($claim, $by, $data['payment_method'] ?? null, null);
+        });
     }
 
     public function attachReceipt(ExpenseClaim $claim, UploadedFile $file): ExpenseClaim
@@ -163,7 +175,10 @@ class ExpenseClaimService
         return $claim;
     }
 
-    /** $method is how the office reimbursed an own-money claim (cash in hand claims are cash). */
+    /**
+     * A technician's claim goes on their balance with the company (booked as cash: they paid out of the company's
+     * money they hold, or the office now owes it to them). Anyone else's is paid back by $method.
+     */
     public function approve(ExpenseClaim $claim, User $by, ?string $method, ?string $note): ExpenseClaim
     {
         $claim = DB::transaction(function () use ($claim, $by, $method, $note) {

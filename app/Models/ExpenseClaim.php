@@ -2,15 +2,16 @@
 
 namespace App\Models;
 
+use App\Enums\Role;
 use App\Models\Concerns\BelongsToTenant;
+use App\Support\SignedUrl;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
-use Illuminate\Support\Facades\URL;
 
 /**
  * An expense a staff member paid in the field (fuel, parking, a part bought locally…).
- * It becomes a real Expense only when the office approves it; "cash_in_hand" claims
- * also reduce the cash the technician must hand over at the daily cash close.
+ * It becomes a real Expense only when the office approves it. A technician's goes on their running balance with
+ * the company ("cash_in_hand"), settled at the daily cash close; anyone else's is paid back on approval.
  */
 class ExpenseClaim extends Model
 {
@@ -18,8 +19,14 @@ class ExpenseClaim extends Model
 
     public const PAID_FROM = ['cash_in_hand', 'own_money'];
 
+    /** Never chosen by anyone: it follows from who the expense is for. */
+    public static function paidFromFor(?User $user): string
+    {
+        return $user?->role === Role::Technician ? 'cash_in_hand' : 'own_money';
+    }
+
     protected $fillable = [
-        'user_id', 'job_id', 'expense_category_id', 'claim_date', 'amount', 'paid_from', 'description', 'receipt_path',
+        'user_id', 'job_id', 'expense_category_id', 'claim_date', 'amount', 'paid_from', 'paid_by', 'description', 'receipt_path',
         'status', 'decided_by', 'decided_at', 'decision_note', 'expense_id', 'cash_close_id',
     ];
 
@@ -39,7 +46,7 @@ class ExpenseClaim extends Model
     public function getReceiptUrlAttribute(): ?string
     {
         return $this->id && $this->receipt_path
-            ? \App\Support\SignedUrl::stable('files.receipt', ['claim' => $this->id], 30)
+            ? SignedUrl::stable('files.receipt', ['claim' => $this->id], 30)
             : null;
     }
 

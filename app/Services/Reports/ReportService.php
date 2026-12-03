@@ -717,7 +717,7 @@ class ReportService
                 'discrepancy' => $c->discrepancy_amount, 'deposited' => $c->total_deposited, 'carry_forward' => $c->closing_balance,
                 'status' => ucfirst($c->status).($c->force_closed ? ' (forced)' : ''), 'remarks' => $c->discrepancy_remarks ?? $c->technician_remarks,
                 'verified_by' => $c->verifier?->name,
-                '_flag' => $c->discrepancy_amount !== 0 || $c->amount_confirmed !== $c->expected_in_hand,
+                '_flag' => $c->discrepancy_amount !== 0 || $c->amount_confirmed !== $c->dueFromTechnician(),
             ]);
 
         return new ReportResult([
