@@ -3,8 +3,10 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Models\Invoice;
 use App\Models\ServiceJob;
 use App\Rules\Gstin;
+use App\Services\InvoiceService;
 use App\Services\JobService;
 use App\Services\WalkInBillService;
 use App\Support\Money;
@@ -29,11 +31,28 @@ class WalkInBillController extends Controller
     public function storeForJob(Request $request, int $id): JsonResponse
     {
         $rules = array_filter($this->rules($request), fn ($k) => ! str_starts_with($k, 'customer'), ARRAY_FILTER_USE_KEY);
+        // On: the bill (and any money taken) goes under the job's technician, who made it but forgot to record it.
+        $rules['for_technician'] = ['nullable', 'boolean'];
         $job = ServiceJob::findOrFail($id);
         $invoice = $this->bills->createForJob($job, $request->validate($rules, $this->messages()), $request->user());
-        app(JobService::class)->addNote($job, "Invoice {$invoice->invoice_number} made by the office for ".Money::format((int) $invoice->total_amount).".", $request->user());
+        $for = $request->boolean('for_technician') ? ' on behalf of '.($invoice->creator?->name ?? 'the technician') : '';
+        app(JobService::class)->addNote($job, "Invoice {$invoice->invoice_number} made by the office{$for} for ".Money::format((int) $invoice->total_amount).".", $request->user());
 
         return $this->created($invoice, "Invoice {$invoice->invoice_number} created.");
+    }
+
+    /** Edit any bill's date, lines, discount and note, while Settings → Preferences → Edit invoices is on. */
+    public function update(Request $request, int $id, InvoiceService $invoices): JsonResponse
+    {
+        $invoices->assertEditable();
+        $keep = ['branch_id', 'items', 'discount', 'notes'];
+        $rules = array_filter($this->rules($request), fn ($k) => in_array(strtok($k, '.'), $keep, true), ARRAY_FILTER_USE_KEY);
+        $today = now(app(TenantContext::class)->tenant()->timezone)->toDateString();
+        $rules['invoice_date'] = ['required', 'date_format:Y-m-d', 'before_or_equal:'.$today];
+        $data = $request->validate($rules, $this->messages() + ['invoice_date.before_or_equal' => 'The invoice date can’t be in the future.']);
+        $invoice = $this->bills->update(Invoice::findOrFail($id), $data, $request->user());
+
+        return $this->ok($invoice, "Invoice {$invoice->invoice_number} updated.");
     }
 
     private function rules(Request $request): array

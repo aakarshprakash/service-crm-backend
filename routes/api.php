@@ -404,6 +404,10 @@ Route::prefix('v1')->group(function () {
         // Invoices & payments (§5.10)
         Route::post('invoices/{id}/bill-type', [InvoiceController::class, 'changeBillType'])->whereNumber('id')->middleware('can:invoices.change_bill_type');
         Route::get('invoices/{id}/bill-type', [InvoiceController::class, 'billTypeOptions'])->whereNumber('id')->middleware('can:invoices.change_bill_type');
+        // Editing bills: only while an admin has switched it on (with their password) under Settings → Preferences.
+        Route::put('invoices/{id}', [WalkInBillController::class, 'update'])->whereNumber('id')->middleware(['can:invoices.edit', 'throttle:30,1']);
+        Route::get('invoice-edit', [InvoiceController::class, 'editing'])->middleware('can:settings.manage');
+        Route::put('invoice-edit', [InvoiceController::class, 'setEditing'])->middleware(['can:settings.manage', 'throttle:login']);
         Route::middleware('can:invoices.view')->group(function () {
             Route::get('invoices', [InvoiceController::class, 'index']);
             Route::get('invoices/{id}', [InvoiceController::class, 'show'])->whereNumber('id');
@@ -428,6 +432,7 @@ Route::prefix('v1')->group(function () {
                 Route::get('overview', [CashCloseController::class, 'overview']);
                 Route::patch('cash-close/{id}/verify', [CashCloseController::class, 'verify'])->whereNumber('id');
                 Route::post('cash-close/{id}/deposit', [CashCloseController::class, 'deposit'])->whereNumber('id');
+                Route::post('cash-close/{id}/revert', [CashCloseController::class, 'revert'])->whereNumber('id')->middleware('throttle:30,1');
             });
         });
 

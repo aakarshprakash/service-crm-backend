@@ -456,7 +456,7 @@ class VisitService
             $choice = $newBill && $status !== 'cancelled' && isset($data['is_gst']) ? (bool) $data['is_gst'] : null;
             // GST inclusive / exclusive works the same way: chosen once, with the new bill.
             $style = $newBill && $status !== 'cancelled' && isset($data['prices_include_gst']) ? (bool) $data['prices_include_gst'] : null;
-            $invoice = $this->invoices->syncForJob($job, $choice, $style);
+            $invoice = $this->invoices->syncForJob($job, $choice, $style, $visit);
             if ($invoice && $newBill && $status !== 'cancelled' && isset($data['is_gst'])) {
                 $invoice = $this->invoices->changeBillType($invoice, (bool) $data['is_gst']);
             }

@@ -109,6 +109,8 @@ class MasterDataController extends Controller
             ],
             // Whether permanent delete of test entries is switched on right now (Settings → Preferences).
             'hard_delete' => app(\App\Services\HardDeleteService::class)->enabled($tenant),
+            // Whether bills can be edited right now (Settings → Preferences → Edit invoices).
+            'invoice_edit' => app(\App\Services\InvoiceService::class)->editStatus($tenant)['enabled'],
             // What the technician app shows: changed in Settings, no app update needed.
             'tech_app' => ['show_leave' => (bool) $tenant->setting('tech_app.show_leave'), 'gst_bills' => (bool) $tenant->setting('tech_app.gst_bills', true)],
             'job_age' => [

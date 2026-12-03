@@ -9,9 +9,11 @@ use App\Models\JobVisit;
 use App\Models\Payment;
 use App\Models\Tenant;
 use App\Models\User;
+use App\Support\Audit;
 use App\Support\Money;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -24,6 +26,8 @@ use Illuminate\Validation\ValidationException;
  * listed for verification only. Undeposited cash carries forward as cash-in-hand.
  * Credit sales never enter the cash close (FR-15.6). Expense claims the technician
  * paid from collected cash (not rejected) are deducted from what must be handed over.
+ * A technician may submit with claims still pending, but the office decides them first:
+ * it cannot close on their behalf, or verify the handover, while one is undecided.
  */
 class CashCloseService
 {
@@ -73,6 +77,7 @@ class CashCloseService
                 'category' => $c->category?->name,
                 'call_id' => $c->job?->crm_call_id,
                 'description' => $c->description,
+                'receipt_url' => $c->receipt_url,
             ])->values(),
             'pending_dates' => $existing ? [] : $this->pendingDatesBefore($technician, $tenant, $date),
             'payments' => $rows->map(fn (Payment $p) => [
@@ -82,8 +87,11 @@ class CashCloseService
                 'amount' => $p->amount,
                 'reference_no' => $p->reference_no,
                 'paid_at' => $p->paid_at,
+                'invoice_id' => $p->invoice_id,
                 'invoice_number' => $p->invoice?->invoice_number,
+                'job_id' => $p->invoice?->job_id,
                 'call_id' => $p->invoice?->job?->crm_call_id,
+                'customer_id' => $p->invoice?->customer_id,
                 'customer' => $p->invoice?->customer?->name,
             ])->values(),
         ];
@@ -122,6 +130,9 @@ class CashCloseService
             $cheque = (int) $payments->where('method', 'cheque')->sum('amount');
             $digital = (int) $payments->whereIn('method', self::DIGITAL)->sum('amount');
             $claims = $this->unclosedClaims($technician, $date)->lockForUpdate()->get();
+            if ($force) {
+                $this->assertClaimsDecided($claims, $tenant, 'date');
+            }
             $expenses = (int) $claims->sum('amount');
             $opening = $this->carryForward($technician);
             $expected = $opening + $cash + $cheque - $expenses;
@@ -176,6 +187,8 @@ class CashCloseService
             if ($close->status !== 'submitted') {
                 throw ValidationException::withMessages(['status' => 'This cash close is already '.$close->status.'.']);
             }
+            // Reported on the counted amount, the field every verify screen (web and manager app) shows errors under.
+            $this->assertClaimsDecided(ExpenseClaim::where('cash_close_id', $close->id)->lockForUpdate()->get(), Tenant::cached($close->tenant_id), 'amount_verified');
             $discrepancy = $amountVerified - $close->expected_in_hand;
             if ($discrepancy !== 0 && blank($remarks)) {
                 throw ValidationException::withMessages(['discrepancy_remarks' => 'A remark is required when there is a shortfall or excess.']);
@@ -192,6 +205,50 @@ class CashCloseService
             $this->recalculate($close);
 
             return $close;
+        });
+    }
+
+    /**
+     * Undo a cash close made by mistake, as if it was never submitted: its receipts and expense claims are free
+     * again, the cash taken into the office or bank for it comes out of the books, and the day is closed afresh.
+     * Only the technician's latest close (a later one carries this one's cash), and not while a deposit sits in a
+     * closed office day. The reason and what was removed go to the audit log.
+     */
+    public function revert(CashClose $close, string $reason, User $by): void
+    {
+        DB::transaction(function () use ($close, $reason, $by) {
+            User::whereKey($close->technician_id)->lockForUpdate()->first();
+            $close = CashClose::whereKey($close->id)->with('deposits')->lockForUpdate()->firstOrFail();
+            $latest = CashClose::where('technician_id', $close->technician_id)->orderByDesc('close_date')->orderByDesc('id')->first(['id', 'close_date']);
+            if ($latest && $latest->id !== $close->id) {
+                throw ValidationException::withMessages(['cash_close' => 'Revert the later handover of '.$latest->close_date->format('j M Y').' first: it carries this day’s cash.']);
+            }
+            foreach ($close->deposits as $deposit) {
+                // Office cash counted and locked for that day would no longer add up.
+                if ($deposit->deposited_to === 'office') {
+                    app(OfficeDayCloseService::class)->assertOpen($deposit->deposit_date->toDateString(), 'cash_close');
+                }
+            }
+
+            Audit::log('cash_close.reverted', $close, [
+                'reason' => $reason,
+                'close_date' => $close->close_date->toDateString(),
+                'status' => $close->status,
+                'expected_in_hand' => $close->expected_in_hand,
+                'amount_confirmed' => $close->amount_confirmed,
+                'amount_verified' => $close->amount_verified,
+                'deposits' => $close->deposits->map->only(['amount', 'deposited_to', 'reference_no', 'deposit_date'])->all(),
+            ]);
+            Payment::where('cash_close_id', $close->id)->update(['cash_close_id' => null]);
+            ExpenseClaim::where('cash_close_id', $close->id)->update(['cash_close_id' => null]);
+            CashDeposit::where('cash_close_id', $close->id)->delete();
+            $close->delete();
+
+            // The close before it is the latest again: a checked one with cash still out is waiting for that cash once more.
+            $previous = CashClose::where('technician_id', $close->technician_id)->orderByDesc('close_date')->orderByDesc('id')->lockForUpdate()->first();
+            if ($previous && $previous->status === 'closed' && $previous->verified_at && $previous->closing_balance > 0) {
+                $previous->update(['status' => 'verified']);
+            }
         });
     }
 
@@ -318,6 +375,19 @@ class CashCloseService
         $deposited = (int) CashDeposit::where('technician_id', $technician->id)->sum('amount');
 
         return $collected + $discrepancy - $expenses - $deposited;
+    }
+
+    /** The office takes in cash only once every claim deducted from it is approved or rejected. */
+    private function assertClaimsDecided(Collection $claims, Tenant $tenant, string $field): void
+    {
+        $pending = $claims->where('status', 'pending');
+        if ($pending->isEmpty()) {
+            return;
+        }
+        $total = Money::format((int) $pending->sum('amount'), $tenant->currency ?? 'INR');
+        $what = $pending->count() === 1 ? 'An expense claim' : $pending->count().' expense claims';
+
+        throw ValidationException::withMessages([$field => "{$what} of {$total} paid from this cash ".($pending->count() === 1 ? 'is' : 'are').' waiting for approval. Approve or reject first.']);
     }
 
     /** Expense claims paid from cash in hand, not rejected and not yet in a close (up to $date if given). */

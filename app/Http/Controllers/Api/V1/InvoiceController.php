@@ -76,10 +76,28 @@ class InvoiceController extends Controller
         return $this->ok($invoices->billTypeOptions(Invoice::findOrFail($id)));
     }
 
+    /** Whether bills can be edited (Settings → Preferences → Edit invoices). */
+    public function editing(): JsonResponse
+    {
+        return $this->ok($this->invoices->editStatus());
+    }
+
+    /** Switching invoice editing on or off needs the admin's own password: edited bills change the accounts. */
+    public function setEditing(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'enabled' => ['required', 'boolean'],
+            'password' => ['required', 'string', 'current_password'],
+        ], ['password.current_password' => 'That is not your password.']);
+        $this->invoices->setEditing(app(\App\Support\TenantContext::class)->tenant(), (bool) $data['enabled'], $request->user());
+
+        return $this->ok($this->invoices->editStatus(), $data['enabled'] ? 'Editing invoices is on.' : 'Editing invoices is off.');
+    }
+
     public function show(Request $request, int $id): JsonResponse
     {
         $invoice = $this->scoped($request)->with([
-            'customer', 'branch:id,name', 'payments.collector:id,name', 'creator:id,name', 'items.item:id,code,name,unit_of_measure',
+            'customer', 'branch:id,name', 'payments.collector:id,name', 'creator:id,name', 'items.item:id,code,name,unit_of_measure,unit_price,gst_rate',
             'job:id,crm_call_id,status,customer_product_id,assigned_technician_id', 'job.technician:id,name',
             'job.visits' => fn ($q) => $q->where('status', '!=', 'in_progress'),
             'job.visits.actionTaken:id,name', 'job.visits.technician:id,name', 'job.visits.inventoryUsage.item:id,code,name,unit_of_measure',

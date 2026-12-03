@@ -194,6 +194,28 @@ class InventoryService
         });
     }
 
+    /**
+     * Puts back the parts a bill still holds out of stock (what it sold, less what was already returned), to the
+     * branch each came from. Used when a bill is edited (its new lines are then sold again) or deleted.
+     */
+    public function returnInvoiceSales(int $invoiceId, string $remarks, int $userId): void
+    {
+        DB::transaction(function () use ($invoiceId, $remarks, $userId) {
+            $held = InventoryTransaction::query()->where('reference_type', 'invoice')->where('reference_id', $invoiceId)
+                ->whereIn('type', ['sale', 'return'])->groupBy('branch_id', 'item_id')
+                ->selectRaw('branch_id, item_id, SUM(quantity) as net')->get();
+            foreach ($held as $row) {
+                $quantity = round(-(float) $row->net, 3);
+                if ($quantity <= 0) {
+                    continue;
+                }
+                $this->move($this->lockedStock((int) $row->branch_id, (int) $row->item_id), InventoryItem::findOrFail($row->item_id), $quantity, 'return', [
+                    'reference_type' => 'invoice', 'reference_id' => $invoiceId, 'created_by' => $userId, 'remarks' => $remarks,
+                ]);
+            }
+        });
+    }
+
     /** Undo a usage line while the visit is still open (returns stock to wherever it came from). */
     public function returnUsage(JobInventoryUsage $usage, int $technicianId, int $userId): void
     {

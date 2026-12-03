@@ -73,6 +73,8 @@ class Tenant extends Model
         'tech_app' => ['show_leave' => false, 'gst_bills' => true],
         // Permanent deletion of test entries. Switched on and off in Settings with the admin's password, never through preferences.
         'hard_delete' => ['enabled' => false, 'enabled_by' => null, 'enabled_at' => null],
+        // Editing a bill's date, lines, discount and note. Like hard_delete: switched with the admin's password, never through preferences.
+        'invoice_edit' => ['enabled' => false, 'changed_by' => null, 'changed_at' => null],
         // Geo-fenced attendance: off | flag (record outside punches) | enforce (block them).
         // auto_punch_out_at: HH:MM (company time) when anyone still punched in is punched out; null = never.
         'attendance' => ['geofence' => 'off', 'geofence_technicians' => false, 'require_location' => false, 'auto_punch_out_at' => null],
