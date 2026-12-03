@@ -267,6 +267,13 @@ class JobController extends Controller
         return $this->ok($job->load('technician:id,name'), 'Technician assigned.');
     }
 
+    public function unassign(Request $request, int $id): JsonResponse
+    {
+        $job = $this->jobs->unassign(ServiceJob::findOrFail($id), $request->user());
+
+        return $this->ok($job->load('technician:id,name'), 'Technician removed from the job.');
+    }
+
     public function reschedule(Request $request, int $id): JsonResponse
     {
         $data = $request->validate([
