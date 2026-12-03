@@ -147,6 +147,42 @@ class FieldFeaturesTest extends TestCase
         $this->patchJson("/api/v1/accounts/cash-close/{$closeId}/verify", ['amount_verified' => 100000])->assertOk()->assertJsonPath('data.discrepancy_amount', 0);
     }
 
+    public function test_an_approved_claim_can_be_reverted_and_decided_again(): void
+    {
+        ['tenant' => $tenant, 'tech' => $tech, 'admin' => $admin, 'job' => $job, 'category' => $category] = $this->setUpField();
+        $this->collectCash($tenant, $tech, $job, 100000);
+        $today = now($tenant->timezone)->toDateString();
+        $this->punchIn($tech);
+        $this->actingAsUser($tech);
+        $cashClaim = $this->postJson('/api/v1/my/expenses', ['expense_category_id' => $category->id, 'amount' => 30000, 'claim_date' => $today, 'paid_from' => 'cash_in_hand'])->json('data.id');
+        $ownClaim = $this->postJson('/api/v1/my/expenses', ['expense_category_id' => $category->id, 'amount' => 5000, 'claim_date' => $today, 'paid_from' => 'own_money'])->json('data.id');
+
+        $this->forgetGuards()->actingAsUser($admin);
+        $this->postJson("/api/v1/expense-claims/{$cashClaim}/approve")->assertOk();
+        $this->assertSame(1, $this->inTenant($tenant, fn () => Expense::count()));
+
+        // A reason is needed, and only approved claims can be reverted.
+        $this->postJson("/api/v1/expense-claims/{$cashClaim}/revert")->assertStatus(422)->assertJsonValidationErrors('reason');
+        $this->postJson("/api/v1/expense-claims/{$ownClaim}/revert", ['reason' => 'Wrong one'])->assertStatus(422)->assertJsonValidationErrors('claim');
+
+        $this->postJson("/api/v1/expense-claims/{$cashClaim}/revert", ['reason' => 'Approved by mistake'])->assertOk()->assertJsonPath('data.status', 'pending');
+        $this->assertSame(0, $this->inTenant($tenant, fn () => Expense::count()));
+        $this->assertTrue($this->inTenant($tenant, fn () => \App\Models\AuditLog::where('action', 'expense_claim.reverted')->where('model_id', $cashClaim)->exists()));
+        // Still paid from the cash, so what the technician hands over doesn't change.
+        $this->getJson("/api/v1/accounts/cash-summary?technician_id={$tech->id}&date={$today}")->assertOk()->assertJsonPath('data.expected_in_hand', 70000);
+        $this->postJson("/api/v1/expense-claims/{$cashClaim}/revert", ['reason' => 'Again'])->assertStatus(422);
+
+        // Filters for the cash screen: technicians, paid from, dates; totals per status follow them.
+        $this->getJson('/api/v1/expense-claims?role=technician&paid_from=own_money')->assertOk()
+            ->assertJsonCount(1, 'data')->assertJsonPath('meta.totals.pending.count', 1)->assertJsonPath('meta.totals.pending.amount', 5000);
+        $this->getJson('/api/v1/expense-claims?role=technician')->assertOk()->assertJsonPath('meta.totals.pending.amount', 35000);
+        $this->getJson('/api/v1/expense-claims?from='.now($tenant->timezone)->addDay()->toDateString())->assertOk()->assertJsonCount(0, 'data');
+        $this->getJson('/api/v1/expense-claims?role=accountant')->assertOk()->assertJsonCount(0, 'data');
+
+        $this->postJson("/api/v1/expense-claims/{$cashClaim}/approve")->assertOk()->assertJsonPath('data.status', 'approved');
+        $this->assertSame(1, $this->inTenant($tenant, fn () => Expense::count()));
+    }
+
     public function test_own_money_claim_needs_reimbursement_method_and_rules(): void
     {
         ['tenant' => $tenant, 'tech' => $tech, 'admin' => $admin, 'category' => $category] = $this->setUpField();

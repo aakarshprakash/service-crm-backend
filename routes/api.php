@@ -294,6 +294,7 @@ Route::prefix('v1')->group(function () {
             Route::post('expense-claims/{id}/approve', [ExpenseClaimController::class, 'approve'])->whereNumber('id');
             Route::post('expense-claims/approve-group', [ExpenseClaimController::class, 'approveGroup']);
             Route::post('expense-claims/{id}/reject', [ExpenseClaimController::class, 'reject'])->whereNumber('id');
+            Route::post('expense-claims/{id}/revert', [ExpenseClaimController::class, 'revert'])->whereNumber('id');
         });
         Route::middleware('can:accounts.view')->group(function () {
             Route::get('books/summary', [BooksController::class, 'summary']);
