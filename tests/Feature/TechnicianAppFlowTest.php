@@ -277,6 +277,33 @@ class TechnicianAppFlowTest extends TestCase
         $this->assertDatabaseCount('payments', 0);
     }
 
+    public function test_common_items_bypass_stock_and_let_the_price_be_edited(): void
+    {
+        [$job] = $this->jobWithProduct();
+        [$item, $branch] = $this->inTenant($this->ctx['tenant'], fn () => [
+            InventoryItem::create(['code' => 'TAPE-'.uniqid(), 'name' => 'Insulation tape', 'type' => 'common', 'unit_of_measure' => 'nos', 'unit_price' => 2000, 'is_active' => true]),
+            Branch::query()->first() ?? Branch::create(['name' => 'Main']),
+        ]);
+
+        // The item type passes validation through the office API too.
+        $this->forgetGuards()->actingAsUser($this->ctx['admin'])
+            ->postJson('/api/v1/inventory/items', ['code' => 'CMN-'.uniqid(), 'name' => 'Cable tie', 'type' => 'common', 'unit_of_measure' => 'nos', 'unit_price' => 500])
+            ->assertCreated()->assertJsonPath('data.type', 'common');
+
+        $visit = $this->startVisit($job);
+
+        // No stock anywhere for this item, yet it can still be used — with the price edited on the way in.
+        $this->assertDatabaseMissing('inventory_stock', ['item_id' => $item->id]);
+        $usage = $this->postJson("/api/v1/visits/{$visit}/spares", ['item_id' => $item->id, 'quantity' => 3, 'branch_id' => $branch->id, 'unit_price' => 1500])
+            ->assertCreated()->assertJsonPath('data.unit_price', 1500)->assertJsonPath('data.total_price', 4500)->json('data.id');
+        $this->assertDatabaseMissing('inventory_stock', ['item_id' => $item->id]);
+
+        // Taken off the visit again: still nothing to give back to branch stock.
+        $this->deleteJson("/api/v1/visits/{$visit}/spares/{$usage}")->assertOk();
+        $this->assertDatabaseMissing('inventory_stock', ['item_id' => $item->id]);
+        $this->assertDatabaseMissing('job_inventory_usage', ['id' => $usage]);
+    }
+
     public function test_technician_chooses_gst_or_non_gst_when_closing_the_visit(): void
     {
         $tenant = $this->ctx['tenant'];

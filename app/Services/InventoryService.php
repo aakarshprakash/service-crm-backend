@@ -100,6 +100,23 @@ class InventoryService
         });
     }
 
+    /** Common items (type=common) aren't stock-tracked: usage is just recorded, with no stock movement. */
+    public function consumeCommon(JobVisit $visit, InventoryItem $item, int $branchId, float $quantity, ?int $unitPrice): JobInventoryUsage
+    {
+        $price = $unitPrice ?? $item->unit_price;
+
+        return JobInventoryUsage::create([
+            'job_id' => $visit->job_id,
+            'job_visit_id' => $visit->id,
+            'item_id' => $item->id,
+            'branch_id' => $branchId,
+            'from_technician_stock' => false,
+            'quantity' => $quantity,
+            'unit_price' => $price,
+            'total_price' => (int) round($quantity * $price),
+        ]);
+    }
+
     /** The office hands parts to a technician: they leave the branch's stock and join the technician's. */
     public function allocateToTechnician(User $technician, int $branchId, InventoryItem $item, float $quantity, ?string $remarks, int $userId): TechnicianStock
     {
@@ -182,6 +199,12 @@ class InventoryService
     {
         DB::transaction(function () use ($usage, $technicianId, $userId) {
             $item = InventoryItem::findOrFail($usage->item_id);
+            if ($item->type === 'common') {
+                // Never stock-tracked in the first place, so nothing to give back.
+                $usage->delete();
+
+                return;
+            }
             if ($usage->from_technician_stock) {
                 $this->moveTechnicianStock($this->lockedTechnicianStock($technicianId, $usage->item_id, $usage->branch_id), $usage->quantity, 'usage_undone', [
                     'branch_id' => $usage->branch_id, 'job_id' => $usage->job_id, 'job_visit_id' => $usage->job_visit_id, 'created_by' => $userId,
