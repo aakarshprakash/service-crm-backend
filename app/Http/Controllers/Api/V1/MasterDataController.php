@@ -97,6 +97,8 @@ class MasterDataController extends Controller
                 // Settings → GST, which a new estimate follows: its rates per line and how it starts.
                 'service_rate' => (float) $tenant->setting('gst.service_rate', 18),
                 'part_rate' => (float) $tenant->setting('gst.part_rate', 18),
+                // Shown, not editable, on service lines of a GST bill or estimate.
+                'service_sac' => (string) $tenant->setting('gst.service_sac', '998719'),
                 'estimates' => $tenant->setting('gst.estimates'),
                 'estimate_prices' => $tenant->setting('gst.estimate_prices'),
                 'walkin_prices' => $tenant->setting('gst.walkin_prices'),
