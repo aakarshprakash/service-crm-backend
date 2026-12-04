@@ -86,6 +86,34 @@ class GstAndRolesTest extends TestCase
         }
     }
 
+    public function test_hsn_typed_on_a_part_line_is_printed_on_invoice_and_estimate(): void
+    {
+        $this->registerForGst();
+        $this->getJson('/api/v1/master/lookups')->assertOk()->assertJsonPath('data.billing.service_sac', '998719');
+        $item = $this->part(['type' => 'common']);
+        $items = [
+            ['type' => 'part', 'description' => 'Copper pipe', 'quantity' => 1, 'unit_price' => 10000, 'hsn_code' => '7411'],
+            ['type' => 'part', 'item_id' => $item->id, 'quantity' => 1],
+            ['type' => 'part', 'item_id' => $item->id, 'quantity' => 1, 'hsn_code' => '853290'],
+            ['type' => 'service', 'description' => 'Fitting', 'quantity' => 1, 'unit_price' => 10000, 'hsn_code' => '1111'],
+        ];
+        $expected = ['7411', '8532', '853290', '998719'];
+
+        $bill = $this->postJson('/api/v1/walk-in-bills', ['customer' => ['name' => 'Asha', 'phone' => '9811100001'], 'items' => $items, 'payment_method' => 'credit'])
+            ->assertCreated()->json('data');
+        $inv = $this->getJson("/api/v1/invoices/{$bill['id']}")->json('data');
+        $this->assertSame($expected, array_column($inv['gst_breakup']['lines'], 'hsn'));
+
+        $estimate = $this->postJson('/api/v1/estimates', ['customer_id' => $bill['customer_id'], 'is_gst' => true, 'items' => $items])
+            ->assertCreated()->json('data');
+        $this->assertSame($expected, array_column($estimate['gst_breakup']['lines'], 'hsn'));
+        $copy = $this->postJson("/api/v1/estimates/{$estimate['id']}/duplicate")->assertCreated()->json('data');
+        $this->assertSame($expected, array_column($copy['gst_breakup']['lines'], 'hsn'));
+
+        $this->postJson('/api/v1/estimates', ['customer_id' => $bill['customer_id'], 'items' => [['hsn_code' => '12AB'] + $items[0]]])
+            ->assertStatus(422)->assertJsonValidationErrors('items.0.hsn_code');
+    }
+
     public function test_customer_in_another_state_is_charged_igst(): void
     {
         $this->registerForGst();

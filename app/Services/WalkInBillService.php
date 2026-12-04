@@ -210,7 +210,8 @@ class WalkInBillService
             }
             $total = (int) round($qty * $price);
             $line['type'] === 'part' ? $parts += $total : $service += $total;
-            $lines[] = compact('item', 'qty', 'price', 'description', 'total') + ['type' => $line['type'], 'gst_rate' => $line['gst_rate'] ?? null];
+            $lines[] = compact('item', 'qty', 'price', 'description', 'total') + ['type' => $line['type'], 'gst_rate' => $line['gst_rate'] ?? null,
+                'hsn_code' => $line['type'] === 'part' ? ($line['hsn_code'] ?? null) : null];
         }
 
         return compact('lines', 'service', 'parts');
@@ -232,7 +233,7 @@ class WalkInBillService
         foreach ($lines as $l) {
             InvoiceItem::create([
                 'invoice_id' => $invoice->id, 'type' => $l['type'], 'item_id' => $l['item']?->id,
-                'description' => mb_substr($l['description'], 0, 200), 'quantity' => $l['qty'], 'unit_price' => $l['price'], 'gst_rate' => $l['gst_rate'], 'total' => $l['total'],
+                'description' => mb_substr($l['description'], 0, 200), 'hsn_code' => $l['hsn_code'], 'quantity' => $l['qty'], 'unit_price' => $l['price'], 'gst_rate' => $l['gst_rate'], 'total' => $l['total'],
             ]);
             if ($l['item'] && $l['item']->type !== 'common') {
                 // Common items aren't stock-tracked, so there's nothing to take out.

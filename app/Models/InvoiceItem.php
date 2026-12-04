@@ -11,7 +11,7 @@ class InvoiceItem extends Model
 {
     use BelongsToTenant;
 
-    protected $fillable = ['invoice_id', 'type', 'item_id', 'description', 'quantity', 'unit_price', 'gst_rate', 'total'];
+    protected $fillable = ['invoice_id', 'type', 'item_id', 'description', 'hsn_code', 'quantity', 'unit_price', 'gst_rate', 'total'];
 
     protected function casts(): array
     {

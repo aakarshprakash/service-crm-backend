@@ -259,6 +259,7 @@ class InvoiceService
                 $l->type === 'part' ? $part($l->item) : ['hsn' => $sac, 'gst_rate' => $serviceRate],
                 ['type' => $l->type, 'description' => $l->description, 'qty' => (float) $l->quantity, 'gross' => (int) $l->total],
                 $l->gst_rate !== null ? ['gst_rate' => (float) $l->gst_rate] : [],
+                $l->hsn_code !== null ? ['hsn' => $l->hsn_code] : [],
             ))->all();
         }
 
