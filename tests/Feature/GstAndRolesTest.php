@@ -89,6 +89,7 @@ class GstAndRolesTest extends TestCase
     public function test_hsn_typed_on_a_part_line_is_printed_on_invoice_and_estimate(): void
     {
         $this->registerForGst();
+        $this->getJson('/api/v1/master/lookups')->assertOk()->assertJsonPath('data.billing.service_sac', '998719');
         $item = $this->part(['type' => 'common']);
         $items = [
             ['type' => 'part', 'description' => 'Copper pipe', 'quantity' => 1, 'unit_price' => 10000, 'hsn_code' => '7411'],
