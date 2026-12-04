@@ -3,10 +3,8 @@
 namespace Tests\Feature;
 
 use App\Enums\Role;
-use App\Models\CashAdvance;
 use App\Models\Expense;
 use App\Models\ExpenseCategory;
-use App\Models\ExpenseClaim;
 use App\Models\Tenant;
 use App\Models\User;
 use App\Services\InvoiceService;
@@ -195,28 +193,41 @@ class CashAdvanceTest extends TestCase
         $this->getJson($this->summaryUrl())->assertJsonPath('data.advances', 0)->assertJsonPath('data.expected_in_hand', 0);
     }
 
-    public function test_money_entered_as_an_expense_for_a_technician_moves_to_their_balance(): void
+    public function test_an_expense_entered_for_a_technician_is_money_they_account_for(): void
     {
-        $expense = $this->inTenant($this->tenant, fn () => Expense::create([
+        $add = fn (int $amount, array $extra = []) => $this->as($this->accountant)->postJson('/api/v1/expenses', $extra + [
             'user_id' => $this->tech->id, 'expense_category_id' => $this->category(), 'expense_date' => $this->today(),
-            'amount' => 25000, 'payment_method' => 'cash', 'paid_to' => 'Shyam', 'description' => 'Advance', 'created_by' => $this->accountant->id,
-        ])->id);
-        $this->as($this->accountant)->getJson($this->summaryUrl())->assertJsonCount(1, 'data.office_expenses');
+            'amount' => $amount, 'payment_method' => 'cash',
+        ]);
+        $id = $add(50000)->assertCreated()->json('data.id');
+        $add(900, ['user_id' => $this->accountant->id])->assertCreated();
+        // Their bill is an expense too, but it comes off: it isn't counted as given to them.
+        $this->spend(35000);
+        $this->as($this->accountant)->getJson($this->summaryUrl())->assertJsonCount(1, 'data.office_expenses')
+            ->assertJsonPath('data.office_expenses.0.locked', false)
+            ->assertJsonPath('data.advances', 50000)->assertJsonPath('data.expected_in_hand', 15000);
+        $this->assertSame(15000, $this->balance());
 
-        $this->postJson("/api/v1/accounts/advances/from-expense/{$expense}")->assertOk()->assertJsonPath('data.amount', 25000);
-        $this->assertNull($this->inTenant($this->tenant, fn () => Expense::find($expense)));
-        $this->getJson($this->summaryUrl())->assertJsonCount(0, 'data.office_expenses')
-            ->assertJsonPath('data.advances', 25000)->assertJsonPath('data.expected_in_hand', 25000);
+        $close = $this->as($this->tech)->postJson('/api/v1/accounts/cash-close', ['date' => $this->today(), 'amount_confirmed' => 15000])
+            ->assertCreated()->assertJsonPath('data.total_advances', 50000)->json('data.id');
+        // Until the handover is checked, correcting, adding or removing an entry corrects it.
+        $this->as($this->accountant)->patchJson("/api/v1/expenses/{$id}", ['amount' => 60000])->assertOk();
+        $second = $add(2000, ['cash_close_id' => $close])->assertCreated()->json('data.id');
+        $this->getJson("/api/v1/accounts/cash-close/{$close}")
+            ->assertJsonPath('data.close.total_advances', 62000)->assertJsonPath('data.close.expected_in_hand', 27000);
+        $this->deleteJson("/api/v1/expenses/{$second}")->assertOk();
+        $this->assertSame(25000, $this->balance());
 
-        // An office expense, or one booked from a claim, stays an expense.
-        $office = $this->inTenant($this->tenant, fn () => Expense::create([
-            'expense_category_id' => $this->category(), 'expense_date' => $this->today(), 'amount' => 1000, 'payment_method' => 'cash',
-        ])->id);
-        $this->postJson("/api/v1/accounts/advances/from-expense/{$office}")->assertStatus(422);
-        $claim = $this->spend(5000);
-        $booked = $this->inTenant($this->tenant, fn () => ExpenseClaim::find($claim)->expense_id);
-        $this->as($this->accountant)->postJson("/api/v1/accounts/advances/from-expense/{$booked}")->assertStatus(422);
-        $this->assertSame(1, $this->inTenant($this->tenant, fn () => CashAdvance::count()));
+        // Once checked, its money is locked.
+        $this->patchJson("/api/v1/accounts/cash-close/{$close}/verify", ['amount_verified' => 25000])->assertOk();
+        $this->patchJson("/api/v1/expenses/{$id}", ['amount' => 1000])->assertStatus(422)->assertJsonValidationErrors('amount');
+        $this->deleteJson("/api/v1/expenses/{$id}")->assertStatus(422);
+        $this->patchJson("/api/v1/expenses/{$id}", ['description' => 'Spares'])->assertOk();
+
+        // Reverting the handover frees it.
+        $this->as($this->admin)->postJson("/api/v1/accounts/cash-close/{$close}/revert", ['reason' => 'Wrong amount'])->assertOk();
+        $this->as($this->accountant)->deleteJson("/api/v1/expenses/{$id}")->assertOk();
+        $this->assertSame(-35000, $this->balance());
     }
 
     public function test_only_the_office_pays_and_only_technicians(): void

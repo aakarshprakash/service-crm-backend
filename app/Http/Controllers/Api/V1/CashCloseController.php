@@ -26,7 +26,7 @@ class CashCloseController extends Controller
         $technician = $this->technician($request);
         $date = $request->input('date', now(app(TenantContext::class)->tenant()->timezone)->toDateString());
 
-        return $this->ok($this->cash->summary($technician, $date, $request->user()->can('expenses.manage')));
+        return $this->ok($this->cash->summary($technician, $date));
     }
 
     /** FR-15.2 technician submits; FR-15.4 admin may force-close for a technician. */

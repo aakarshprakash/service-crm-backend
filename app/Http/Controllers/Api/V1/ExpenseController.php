@@ -4,11 +4,13 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
 use App\Models\Expense;
+use App\Services\CashCloseService;
 use App\Services\OfficeDayCloseService;
 use App\Support\TenantContext;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 
@@ -42,9 +44,12 @@ class ExpenseController extends Controller
 
     public function store(Request $request): JsonResponse
     {
-        $data = $request->validate($this->rules(), [], self::NAMES);
+        // cash_close_id: a technician's handover waiting to be checked, that this expense goes on.
+        $data = $request->validate($this->rules() + ['cash_close_id' => ['nullable', 'integer']], [], self::NAMES);
         app(OfficeDayCloseService::class)->assertOpen($data['expense_date'], 'expense_date');
-        $expense = Expense::create($data + ['created_by' => $request->user()->id]);
+        $closeId = $data['cash_close_id'] ?? null;
+        $data = Arr::except($data, 'cash_close_id') + ['created_by' => $request->user()->id];
+        $expense = $closeId ? app(CashCloseService::class)->addOfficeExpense($data, $closeId) : Expense::create($data);
 
         return $this->created($expense->load(['category:id,name', 'branch:id,name', 'user:id,name']), 'Expense recorded.');
     }
@@ -57,7 +62,7 @@ class ExpenseController extends Controller
         $days = app(OfficeDayCloseService::class);
         $days->assertOpen($expense->expense_date->toDateString(), 'expense_date');
         $days->assertOpen($data['expense_date'] ?? $expense->expense_date->toDateString(), 'expense_date');
-        $expense->update($data);
+        $expense = app(CashCloseService::class)->changeExpense($expense, $data);
 
         return $this->ok($expense->load(['category:id,name', 'branch:id,name', 'user:id,name']), 'Expense updated.');
     }
@@ -66,7 +71,7 @@ class ExpenseController extends Controller
     {
         $expense = Expense::findOrFail($id);
         app(OfficeDayCloseService::class)->assertOpen($expense->expense_date->toDateString(), 'expense_date');
-        $expense->delete();
+        app(CashCloseService::class)->changeExpense($expense, null);
 
         return $this->ok(null, 'Expense deleted.');
     }

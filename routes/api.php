@@ -449,7 +449,6 @@ Route::prefix('v1')->group(function () {
             Route::middleware('can:expenses.manage')->group(function () {
                 Route::post('advances', [CashAdvanceController::class, 'store']);
                 Route::delete('advances/{id}', [CashAdvanceController::class, 'destroy'])->whereNumber('id');
-                Route::post('advances/from-expense/{expense}', [CashAdvanceController::class, 'fromExpense'])->whereNumber('expense');
             });
         });
 

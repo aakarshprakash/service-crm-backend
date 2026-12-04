@@ -39,7 +39,7 @@ class CashCloseService
     private const DIGITAL = ['upi', 'bank_transfer'];
 
     /** FR-15.1: auto-computed summary for a technician and date. */
-    public function summary(User $technician, string $date, bool $withOfficeExpenses = false): array
+    public function summary(User $technician, string $date): array
     {
         $tenant = Tenant::cached($technician->tenant_id);
         $existing = CashClose::where('technician_id', $technician->id)->whereDate('close_date', $date)
@@ -62,7 +62,11 @@ class CashCloseService
         $expenses = $existing ? $existing->total_expenses : (int) $claims->sum('amount');
         $advanceRows = ($existing ? CashAdvance::where('cash_close_id', $existing->id) : $this->unclosedAdvances($technician, $date))
             ->with('giver:id,name')->orderBy('given_on')->orderBy('id')->get();
-        $advances = $existing ? $existing->total_advances : (int) $advanceRows->sum('amount');
+        $officeRows = ($existing ? Expense::where('cash_close_id', $existing->id) : $this->unclosedOfficeExpenses($technician, $date))
+            ->with('category:id,name')->orderBy('expense_date')->orderBy('id')->get();
+        $advances = $existing ? $existing->total_advances : (int) $advanceRows->sum('amount') + (int) $officeRows->sum('amount');
+        // A close's office expenses stay editable until it is checked, or a later close carries its balance.
+        $locked = $existing && ($existing->status !== 'submitted' || $this->hasLaterClose($existing));
 
         return [
             'date' => $date,
@@ -74,7 +78,8 @@ class CashCloseService
             'digital' => $digital,
             'credit' => $this->creditTotal($technician, $tenant, $date),
             'expenses' => $expenses,
-            // Given by the office for job expenses: held like collected cash, spent through claims, the rest handed back.
+            // Given by the office (payments, and expenses it entered for them): held like collected cash, spent
+            // through claims, the rest handed back.
             'advances' => $advances,
             'advance_rows' => $advanceRows->map(fn (CashAdvance $a) => [
                 'id' => $a->id,
@@ -88,8 +93,8 @@ class CashCloseService
             ])->values(),
             'expected_in_hand' => $existing ? $existing->expected_in_hand : $opening + $cash + $cheque + $advances - $expenses,
             'expense_claims' => $claims->map($this->claimRow(...))->values(),
-            // Entered by the office against this technician. For information: already booked, no part of the hand-over.
-            'office_expenses' => $withOfficeExpenses ? $this->officeExpenses($technician, $date) : [],
+            // Expenses the office entered for this technician: part of 'advances'.
+            'office_expenses' => $officeRows->map(fn (Expense $e) => $this->officeExpenseRow($e) + ['locked' => $locked])->values(),
             'pending_dates' => $existing ? [] : $this->pendingDatesBefore($technician, $tenant, $date),
             'payments' => $rows->map(fn (Payment $p) => [
                 'id' => $p->id,
@@ -124,30 +129,75 @@ class CashCloseService
         ];
     }
 
-    /**
-     * Expenses recorded directly for this technician (not from a claim, not salary) since the close before $date,
-     * or in the 30 days up to it when there is none.
-     */
-    private function officeExpenses(User $technician, string $date): array
+    private function officeExpenseRow(Expense $e): array
     {
-        $previous = CashClose::where('technician_id', $technician->id)->whereDate('close_date', '<', $date)->orderByDesc('close_date')->first(['close_date']);
-        $after = $previous?->close_date->toDateString() ?? CarbonImmutable::parse($date)->subDays(30)->toDateString();
+        return [
+            'id' => $e->id,
+            'expense_date' => $e->expense_date->toDateString(),
+            'amount' => $e->amount,
+            'payment_method' => $e->payment_method,
+            'category' => $e->category?->name,
+            'paid_to' => $e->paid_to,
+            'description' => $e->description,
+            // So the office can edit the row in place: the edit form saves every field.
+            'expense_category_id' => $e->expense_category_id,
+            'reference_no' => $e->reference_no,
+            'branch_id' => $e->branch_id,
+            'user_id' => $e->user_id,
+        ];
+    }
 
-        return Expense::query()
-            ->where('user_id', $technician->id)
-            ->whereDate('expense_date', '>', $after)->whereDate('expense_date', '<=', $date)
-            ->whereNotIn('id', ExpenseClaim::query()->whereNotNull('expense_id')->select('expense_id'))
-            ->whereNotIn('id', Payslip::query()->whereNotNull('expense_id')->select('expense_id'))
-            ->with('category:id,name')->orderBy('expense_date')->orderBy('id')->get()
-            ->map(fn (Expense $e) => [
-                'id' => $e->id,
-                'expense_date' => $e->expense_date->toDateString(),
-                'amount' => $e->amount,
-                'payment_method' => $e->payment_method,
-                'category' => $e->category?->name,
-                'paid_to' => $e->paid_to,
-                'description' => $e->description,
-            ])->all();
+    /** An expense the office adds for a technician while their handover waits to be checked goes on that handover. */
+    public function addOfficeExpense(array $data, int $closeId): Expense
+    {
+        return DB::transaction(function () use ($data, $closeId) {
+            $close = CashClose::where('technician_id', $data['user_id'] ?? 0)->lockForUpdate()->findOrFail($closeId);
+            $expense = Expense::create(['cash_close_id' => $close->id] + $data);
+            $this->adjustAdvances($close, $expense->amount);
+
+            return $expense;
+        });
+    }
+
+    /** Edit ($data) or delete (null) an expense, keeping the total of a handover that took it in right. */
+    public function changeExpense(Expense $expense, ?array $data): Expense
+    {
+        return DB::transaction(function () use ($expense, $data) {
+            $expense = Expense::whereKey($expense->id)->lockForUpdate()->firstOrFail();
+            $close = $expense->cash_close_id ? CashClose::whereKey($expense->cash_close_id)->lockForUpdate()->first() : null;
+            $before = $expense->amount;
+            $expense->fill($data ?? []);
+            if ($close) {
+                // Deleted, or moved to someone else: it leaves the handover.
+                $stays = $data !== null && (int) $expense->user_id === (int) $close->technician_id;
+                if ($change = ($stays ? (int) $expense->amount : 0) - $before) {
+                    $this->adjustAdvances($close, $change);
+                }
+                if (! $stays) {
+                    $expense->cash_close_id = null;
+                }
+            }
+            $data === null ? $expense->delete() : $expense->save();
+
+            return $expense;
+        });
+    }
+
+    private function adjustAdvances(CashClose $close, int $change): void
+    {
+        if ($close->status !== 'submitted' || $this->hasLaterClose($close)) {
+            throw ValidationException::withMessages(['amount' => 'This is part of a handover already checked or carried forward. Revert that handover first.']);
+        }
+        $close->total_advances += $change;
+        $close->expected_in_hand += $change;
+        $this->recalculate($close);
+    }
+
+    private function hasLaterClose(CashClose $close): bool
+    {
+        return CashClose::where('technician_id', $close->technician_id)->where('id', '!=', $close->id)
+            ->where(fn ($q) => $q->where('close_date', '>', $close->close_date)->orWhere(fn ($w) => $w->where('close_date', $close->close_date)->where('id', '>', $close->id)))
+            ->exists();
     }
 
     /** FR-15.2 (technician) / FR-15.4 force-close (admin). */
@@ -188,7 +238,8 @@ class CashCloseService
             }
             $expenses = (int) $claims->sum('amount');
             $advanceRows = $this->unclosedAdvances($technician, $date)->lockForUpdate()->get();
-            $advances = (int) $advanceRows->sum('amount');
+            $officeRows = $this->unclosedOfficeExpenses($technician, $date)->lockForUpdate()->get();
+            $advances = (int) $advanceRows->sum('amount') + (int) $officeRows->sum('amount');
             $opening = $this->carryForward($technician);
             $expected = $opening + $cash + $cheque + $advances - $expenses;
 
@@ -222,6 +273,7 @@ class CashCloseService
             Payment::whereIn('id', $payments->pluck('id'))->update(['cash_close_id' => $close->id]);
             ExpenseClaim::whereIn('id', $claims->pluck('id'))->update(['cash_close_id' => $close->id]);
             CashAdvance::whereIn('id', $advanceRows->pluck('id'))->update(['cash_close_id' => $close->id]);
+            Expense::whereIn('id', $officeRows->pluck('id'))->update(['cash_close_id' => $close->id]);
 
             // Verified closes with an undeposited balance are now carried into this close.
             CashClose::where('technician_id', $technician->id)->where('id', '!=', $close->id)
@@ -303,6 +355,7 @@ class CashCloseService
             Payment::where('cash_close_id', $close->id)->update(['cash_close_id' => null]);
             ExpenseClaim::where('cash_close_id', $close->id)->update(['cash_close_id' => null]);
             CashAdvance::where('cash_close_id', $close->id)->update(['cash_close_id' => null]);
+            Expense::where('cash_close_id', $close->id)->update(['cash_close_id' => null]);
             CashDeposit::where('cash_close_id', $close->id)->delete();
             $close->delete();
 
@@ -395,6 +448,9 @@ class CashCloseService
         foreach (CashAdvance::where('technician_id', $technician->id)->get() as $a) {
             $entries->push(['date' => $a->created_at, 'type' => 'advance', 'description' => 'Paid by the office'.($a->note ? ' · '.$a->note : ''), 'amount' => $a->amount]);
         }
+        foreach ($this->officeExpenses()->where('user_id', $technician->id)->with('category:id,name')->get() as $e) {
+            $entries->push(['date' => $e->created_at, 'type' => 'advance', 'description' => 'Paid by the office · '.$e->category?->name, 'amount' => $e->amount]);
+        }
         foreach (CashDeposit::where('technician_id', $technician->id)->get() as $d) {
             $entries->push(['date' => $d->created_at, 'type' => 'deposit', 'description' => 'Deposited to '.$d->deposited_to.($d->reference_no ? ' · '.$d->reference_no : ''), 'amount' => -$d->amount]);
         }
@@ -442,8 +498,11 @@ class CashCloseService
         $advanced = CashAdvance::query()->whereIn('technician_id', $ids)->whereNull('cash_close_id')
             ->groupBy('technician_id')->selectRaw('technician_id, SUM(amount) as total')->pluck('total', 'technician_id');
 
+        $entered = $this->officeExpenses()->whereIn('user_id', $ids)->whereNull('cash_close_id')
+            ->groupBy('user_id')->selectRaw('user_id, SUM(amount) as total')->pluck('total', 'user_id');
+
         return $ids->mapWithKeys(fn (int $id) => [
-            $id => (int) ($closes[$id] ?? 0) - (int) ($deposited[$id] ?? 0) + (int) ($unclosed[$id] ?? 0) + (int) ($advanced[$id] ?? 0) - (int) ($spent[$id] ?? 0),
+            $id => (int) ($closes[$id] ?? 0) - (int) ($deposited[$id] ?? 0) + (int) ($unclosed[$id] ?? 0) + (int) ($advanced[$id] ?? 0) + (int) ($entered[$id] ?? 0) - (int) ($spent[$id] ?? 0),
         ])->all();
     }
 
@@ -452,10 +511,7 @@ class CashCloseService
         $close->total_deposited = (int) $close->deposits()->sum('amount');
         $close->closing_balance = $close->expected_in_hand + $close->discrepancy_amount - $close->total_deposited;
         // Settled: nothing left to take in, or a later close already carries the balance (it is taken in there).
-        $carried = CashClose::where('technician_id', $close->technician_id)->where('id', '!=', $close->id)
-            ->where(fn ($q) => $q->where('close_date', '>', $close->close_date)->orWhere(fn ($w) => $w->where('close_date', $close->close_date)->where('id', '>', $close->id)))
-            ->exists();
-        if ($close->status === 'verified' && ($close->closing_balance <= 0 || $carried)) {
+        if ($close->status === 'verified' && ($close->closing_balance <= 0 || $this->hasLaterClose($close))) {
             $close->status = 'closed';
         }
         $close->save();
@@ -490,6 +546,23 @@ class CashCloseService
     private function unclosedAdvances(User $technician, string $date): Builder
     {
         return CashAdvance::query()->where('technician_id', $technician->id)->whereNull('cash_close_id')->whereDate('given_on', '<=', $date);
+    }
+
+    /**
+     * Expenses the office entered for a technician, of any category (not those from a claim or a payslip): money
+     * given to them, so it joins what they hold, like a payment.
+     */
+    private function officeExpenses(): Builder
+    {
+        return Expense::query()->where('on_balance', true)
+            ->whereIn('user_id', User::inTenant()->technicians()->select('id'))
+            ->whereNotIn('id', ExpenseClaim::query()->whereNotNull('expense_id')->select('expense_id'))
+            ->whereNotIn('id', Payslip::query()->whereNotNull('expense_id')->select('expense_id'));
+    }
+
+    private function unclosedOfficeExpenses(User $technician, string $date): Builder
+    {
+        return $this->officeExpenses()->where('user_id', $technician->id)->whereNull('cash_close_id')->whereDate('expense_date', '<=', $date);
     }
 
     /** Expense claims paid from cash in hand, not rejected and not yet in a close (up to $date if given). */

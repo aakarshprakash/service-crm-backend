@@ -6,9 +6,6 @@ use App\Enums\Role;
 use App\Http\Controllers\Controller;
 use App\Models\CashAdvance;
 use App\Models\CashClose;
-use App\Models\Expense;
-use App\Models\ExpenseClaim;
-use App\Models\Payslip;
 use App\Models\User;
 use App\Services\CashCloseService;
 use App\Services\OfficeDayCloseService;
@@ -72,40 +69,5 @@ class CashAdvanceController extends Controller
         $advance->delete();
 
         return $this->ok(null, 'Payment removed.');
-    }
-
-    /**
-     * Turn an expense the office entered for a technician (money handed to them) into an advance: it is no longer an
-     * expense in the books, and joins the cash they hold. Their claims then say what it was spent on.
-     */
-    public function fromExpense(int $expenseId): JsonResponse
-    {
-        $expense = Expense::with('user:id,role')->findOrFail($expenseId);
-        if ($expense->user?->role !== Role::Technician) {
-            throw ValidationException::withMessages(['expense' => 'Only an expense entered for a technician can move to their balance.']);
-        }
-        if (ExpenseClaim::where('expense_id', $expense->id)->exists() || Payslip::where('expense_id', $expense->id)->exists()) {
-            throw ValidationException::withMessages(['expense' => 'This expense comes from a claim or a payslip. Change it there.']);
-        }
-        app(OfficeDayCloseService::class)->assertOpen($expense->expense_date->toDateString(), 'expense');
-
-        $advance = DB::transaction(function () use ($expense) {
-            User::whereKey($expense->user_id)->lockForUpdate()->first();
-            $advance = CashAdvance::create([
-                'technician_id' => $expense->user_id,
-                'given_on' => $expense->expense_date->toDateString(),
-                'amount' => $expense->amount,
-                'method' => $expense->payment_method,
-                'reference_no' => $expense->reference_no,
-                'note' => mb_substr(trim(implode(' · ', array_filter([$expense->paid_to, $expense->description]))), 0, 300) ?: null,
-                'given_by' => $expense->created_by,
-            ]);
-            Audit::log('expense.made_advance', $expense, ['advance_id' => $advance->id, 'amount' => $expense->amount]);
-            $expense->delete();
-
-            return $advance;
-        });
-
-        return $this->ok($advance, 'Moved to their balance.');
     }
 }

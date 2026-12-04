@@ -222,7 +222,7 @@ class CashCloseTest extends TestCase
         Carbon::setTestNow();
     }
 
-    public function test_office_sees_expenses_it_entered_for_the_technician_without_changing_the_hand_over(): void
+    public function test_expenses_the_office_entered_for_the_technician_are_added_to_the_hand_over(): void
     {
         $this->collect(100000, 'cash', 100000);
         $claim = $this->claim('cash_in_hand', 5000);
@@ -238,8 +238,10 @@ class CashCloseTest extends TestCase
         $this->getJson($url)->assertOk()
             ->assertJsonCount(1, 'data.office_expenses')
             ->assertJsonPath('data.office_expenses.0.id', $id)
-            ->assertJsonPath('data.expected_in_hand', 95000);
-        $this->actingAsUser($this->tech)->getJson($url)->assertOk()->assertJsonCount(0, 'data.office_expenses');
+            // Everything the edit form saves, so editing from the popup wipes nothing.
+            ->assertJsonStructure(['data' => ['office_expenses' => [['expense_category_id', 'reference_no', 'branch_id', 'user_id']]]])
+            ->assertJsonPath('data.expected_in_hand', 120000);
+        $this->actingAsUser($this->tech)->getJson($url)->assertOk()->assertJsonCount(1, 'data.office_expenses');
     }
 
     public function test_office_adds_an_approved_expense_for_a_technician(): void
