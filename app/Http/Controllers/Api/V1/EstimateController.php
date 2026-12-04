@@ -112,7 +112,7 @@ class EstimateController extends Controller
             'branch_id' => $source->branch_id, 'subject' => $source->subject, 'notes' => $source->notes, 'terms' => $source->terms,
             'is_gst' => $source->is_gst, 'prices_include_gst' => $source->prices_include_gst, 'show_signature' => $source->show_signature,
             'customer_gstin' => $source->customer_gstin, 'discount' => $source->discount_amount,
-            'items' => $source->items->map->only(['type', 'item_id', 'description', 'details', 'quantity', 'unit', 'unit_price', 'gst_rate'])->all(),
+            'items' => $source->items->map->only(['type', 'item_id', 'description', 'hsn_code', 'details', 'quantity', 'unit', 'unit_price', 'gst_rate'])->all(),
         ], $request->user());
 
         return $this->created($this->present($copy), "Copied as {$copy->estimate_number}.");
@@ -150,7 +150,7 @@ class EstimateController extends Controller
         $estimate->load([
             'customer:id,name,phone,alt_phone,address,city,state,pincode,gstin', 'job:id,crm_call_id,status', 'branch:id,name',
             'customerProduct:id,product_id,model_no,brand_id,category_id,serial_no', 'customerProduct.brand:id,name', 'customerProduct.category:id,name', 'customerProduct.product:id,model_name,brand_id',
-            'customerProduct.product.brand:id,name', 'items.item:id,code,name,unit_of_measure', 'creator:id,name', 'decider:id,name',
+            'customerProduct.product.brand:id,name', 'items.item:id,code,name,unit_of_measure,hsn_code', 'creator:id,name', 'decider:id,name',
         ]);
 
         return $estimate->toArray() + ['share_url' => $this->estimates->shareUrl($estimate)];
@@ -176,6 +176,7 @@ class EstimateController extends Controller
         'items.*.gst_rate.in' => 'Choose a GST rate: 0, 5, 12, 18 or 28%.',
         'items.*.description.max' => 'Keep the item name under 2000 characters.',
         'items.*.details.max' => 'Keep the description under 2000 characters.',
+        'items.*.hsn_code.regex' => 'HSN code must be 4 to 8 digits.',
         'items.required' => 'Add at least one service or part.',
         'items.min' => 'Add at least one service or part.',
         'items.*.unit_price.required_if' => 'Enter the service charge.',
@@ -214,6 +215,7 @@ class EstimateController extends Controller
             'items.*.unit' => ['nullable', 'string', 'max:20'],
             // Null: the rate from Settings → GST for a service, or the part's own rate.
             'items.*.gst_rate' => ['nullable', 'numeric', Rule::in(self::GST_RATES)],
+            'items.*.hsn_code' => ['nullable', 'string', 'regex:/^[0-9]{4,8}$/'],
             'items.*.quantity' => ['required', 'numeric', 'gt:0', 'max:100000', 'decimal:0,3'],
             'items.*.unit_price' => ['required_if:items.*.type,service', 'nullable', 'integer', 'min:0', 'max:100000000'],
         ];

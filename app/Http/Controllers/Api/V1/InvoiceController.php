@@ -97,10 +97,10 @@ class InvoiceController extends Controller
     public function show(Request $request, int $id): JsonResponse
     {
         $invoice = $this->scoped($request)->with([
-            'customer', 'branch:id,name', 'payments.collector:id,name', 'creator:id,name', 'items.item:id,code,name,unit_of_measure,unit_price,gst_rate',
+            'customer', 'branch:id,name', 'payments.collector:id,name', 'creator:id,name', 'items.item:id,code,name,unit_of_measure,unit_price,gst_rate,hsn_code',
             'job:id,crm_call_id,status,customer_product_id,assigned_technician_id', 'job.technician:id,name',
             'job.visits' => fn ($q) => $q->where('status', '!=', 'in_progress'),
-            'job.visits.actionTaken:id,name', 'job.visits.technician:id,name', 'job.visits.inventoryUsage.item:id,code,name,unit_of_measure',
+            'job.visits.actionTaken:id,name', 'job.visits.technician:id,name', 'job.visits.inventoryUsage.item:id,code,name,unit_of_measure,hsn_code',
         ])->findOrFail($id);
 
         $data = $invoice->toArray();

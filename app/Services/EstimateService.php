@@ -298,6 +298,7 @@ class EstimateService
             $estimate->items()->create([
                 'type' => $line['type'], 'item_id' => $item?->id, 'description' => mb_substr($description, 0, self::DESCRIPTION_MAX),
                 'details' => $details !== '' ? mb_substr($details, 0, self::DESCRIPTION_MAX) : null,
+                'hsn_code' => $line['type'] === 'part' ? ($line['hsn_code'] ?? null) : null,
                 'quantity' => $qty, 'unit' => $unit ? mb_substr($unit, 0, 20) : null, 'unit_price' => $price,
                 'gst_rate' => isset($line['gst_rate']) ? (float) $line['gst_rate'] : null,
                 'total' => (int) round($qty * $price), 'position' => $i,
@@ -330,7 +331,7 @@ class EstimateService
             'qty' => (float) $l->quantity,
             'gross' => (int) $l->total,
             'uom' => $l->unit ?? $l->item?->unit_of_measure,
-            'hsn' => $l->type === 'part' ? $l->item?->hsn_code : $sac,
+            'hsn' => $l->type === 'part' ? ($l->hsn_code ?? $l->item?->hsn_code) : $sac,
             // A plain estimate shows no tax: every line is taken at 0%. Otherwise the line's own rate, else Settings → GST.
             'gst_rate' => ! $gst ? 0 : ($l->gst_rate ?? self::defaultRate($l->type, $l->item, $serviceRate, $partRate)),
         ])->all();

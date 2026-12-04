@@ -11,7 +11,7 @@ class EstimateItem extends Model
 {
     use BelongsToTenant;
 
-    protected $fillable = ['estimate_id', 'type', 'item_id', 'description', 'details', 'quantity', 'unit', 'unit_price', 'gst_rate', 'total', 'position'];
+    protected $fillable = ['estimate_id', 'type', 'item_id', 'description', 'hsn_code', 'details', 'quantity', 'unit', 'unit_price', 'gst_rate', 'total', 'position'];
 
     protected function casts(): array
     {

@@ -77,6 +77,7 @@ class WalkInBillController extends Controller
             // A part is picked from stock (item_id) or typed in by name and price, like on an estimate; a typed part touches no stock.
             'items.*.item_id' => ['nullable', 'integer', $exists('inventory_items')],
             'items.*.description' => ['required_without:items.*.item_id', 'nullable', 'string', 'max:200'],
+            'items.*.hsn_code' => ['nullable', 'string', 'regex:/^[0-9]{4,8}$/'],
             'items.*.quantity' => ['required', 'numeric', 'gt:0', 'max:100000', 'decimal:0,3'],
             'items.*.unit_price' => ['required_without:items.*.item_id', 'nullable', 'integer', 'min:0', 'max:100000000'],
             // The line's own GST rate; empty: the part's rate, else Settings → GST.
@@ -97,6 +98,7 @@ class WalkInBillController extends Controller
         return [
             'customer.name.required_without' => 'Enter the customer’s name, or pick an existing customer.',
             'customer.phone.required_without' => 'Enter the customer’s phone number, or pick an existing customer.',
+            'items.*.hsn_code.regex' => 'HSN code must be 4 to 8 digits.',
             'items.required' => 'Add at least one service or part.',
             'items.*.description.required_without' => 'Describe the service or part.',
             'items.*.unit_price.required_without' => 'Enter the price.',
