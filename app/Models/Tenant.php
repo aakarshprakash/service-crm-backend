@@ -63,10 +63,12 @@ class Tenant extends Model
         // auto_close_visits_at: HH:MM (company time) when visits still running are closed as pending, remark "Auto closed"; null = never.
         // tech_hide_closed_after_days: completed and cancelled jobs leave the technician's app after this many days; 0 = keep them.
         // tech_keep_until_feedback: a completed job stays in the technician's app until the customer's feedback is taken.
+        // edit_completed: the office may correct a completed job, with a reason, without reopening it.
+        // manual_status: the office may set a job's status itself (e.g. complete it), with a reason.
         'jobs' => [
             'require_signature' => false, 'require_punch_in' => true, 'age_warning' => 3, 'age_old' => 7, 'age_critical' => 14,
             'resume_needs_approval' => true, 'auto_close_visits_at' => null, 'tech_hide_closed_after_days' => 2,
-            'tech_keep_until_feedback' => true,
+            'tech_keep_until_feedback' => true, 'edit_completed' => false, 'manual_status' => false,
         ],
         // What the technician app shows. show_leave: the leave card (balances, apply) on the Me tab.
         // gst_bills: technicians may make GST bills when closing a visit; off = their bills are always non-GST.

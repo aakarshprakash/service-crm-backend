@@ -207,6 +207,7 @@ Route::prefix('v1')->group(function () {
             Route::post('jobs/{id}/part-pending', [JobController::class, 'partPending'])->whereNumber('id');
             Route::post('jobs/{id}/part-received', [JobController::class, 'partReceived'])->whereNumber('id');
             Route::post('jobs/{id}/reopen', [JobController::class, 'reopen'])->whereNumber('id')->middleware('throttle:10,1');
+            Route::post('jobs/{id}/status', [JobController::class, 'setStatus'])->whereNumber('id')->middleware('throttle:30,1');
             Route::post('jobs/{id}/follow-up', [JobController::class, 'followUp'])->whereNumber('id');
             Route::post('jobs/{id}/location', [JobLocationController::class, 'set'])->whereNumber('id')->middleware('throttle:30,1');
             Route::post('jobs/{id}/location-request', [JobLocationController::class, 'requestLink'])->whereNumber('id');

@@ -143,6 +143,44 @@ class OfficeJobFixesTest extends TestCase
         $this->assertNotSame('completed', $job->fresh()->status->value);
     }
 
+    public function test_office_edits_a_completed_job_and_sets_status_only_while_switched_on(): void
+    {
+        ['tenant' => $tenant] = $this->makeTenant();
+        $tech = $this->makeUser($tenant, Role::Technician);
+        $admin = $this->makeUser($tenant, Role::Admin);
+        [$job] = $this->closedJob($tenant, $tech);
+        $finished = $job->fresh()->completed_at->toIso8601String();
+        $set = fn (string $status) => $this->postJson("/api/v1/jobs/{$job->id}/status", ['status' => $status, 'reason' => 'Office check']);
+        $edit = ['priority' => 'high', 'reason' => 'Serial number mismatch'];
+
+        // Both switches start off.
+        $this->actingAsUser($admin)->patchJson("/api/v1/jobs/{$job->id}", $edit)->assertStatus(422);
+        $set('pending')->assertStatus(422);
+
+        $this->putJson('/api/v1/settings/preferences', ['jobs' => ['edit_completed' => true, 'manual_status' => true]])->assertOk();
+        $this->patchJson("/api/v1/jobs/{$job->id}", ['priority' => 'high'])->assertStatus(422)->assertJsonValidationErrors('reason');
+        $this->patchJson("/api/v1/jobs/{$job->id}", $edit)->assertOk();
+        $this->assertSame(['completed', $finished], [$job->fresh()->status->value, $job->fresh()->completed_at->toIso8601String()]);
+        $this->assertDatabaseHas('job_status_history', ['job_id' => $job->id, 'remarks' => 'Edited after completion: Serial number mismatch']);
+
+        // Reopened and completed again by the office: the technician's finishing time comes back.
+        $set('pending')->assertOk();
+        $this->assertNull($job->fresh()->completed_at);
+        $this->travel(2)->hours();
+        $this->postJson("/api/v1/jobs/{$job->id}/status", ['status' => 'completed'])->assertStatus(422)->assertJsonValidationErrors('reason');
+        $set('completed')->assertOk();
+        $this->assertEqualsWithDelta(strtotime($finished), $job->fresh()->completed_at->timestamp, 2);
+
+        // Technicians can't, and a running visit is the technician's to close.
+        $this->actingAsUser($tech);
+        $set('pending')->assertForbidden();
+        $this->actingAsUser($admin);
+        $set('pending')->assertOk();
+        $this->actingAsUser($tech)->postJson("/api/v1/jobs/{$job->id}/visits/start", ['service_type' => 'tele_call'])->assertSuccessful();
+        $this->actingAsUser($admin);
+        $set('completed')->assertStatus(422)->assertJsonValidationErrors('status');
+    }
+
     public function test_completed_job_reopens_as_part_pending_only_with_the_password(): void
     {
         ['tenant' => $tenant] = $this->makeTenant();
