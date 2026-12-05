@@ -122,6 +122,8 @@ class SettingsController extends Controller
             'jobs.auto_close_visits_at' => ['nullable', 'date_format:H:i'],
             'jobs.tech_hide_closed_after_days' => ['sometimes', 'integer', 'min:0', 'max:365'],
             'jobs.tech_keep_until_feedback' => ['sometimes', 'boolean'],
+            'jobs.edit_completed' => ['sometimes', 'boolean'],
+            'jobs.manual_status' => ['sometimes', 'boolean'],
             'tech_app' => ['sometimes', 'array'],
             'tech_app.show_leave' => ['sometimes', 'boolean'],
             'tech_app.gst_bills' => ['sometimes', 'boolean'],

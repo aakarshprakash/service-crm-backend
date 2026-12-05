@@ -328,6 +328,53 @@ class JobService
         });
     }
 
+    /**
+     * The office puts a job in a status itself, with a reason, while Settings → Preferences → Jobs allows it.
+     * Skips the usual transition rules on purpose.
+     */
+    public function setStatus(ServiceJob $job, JobStatus $to, string $reason, User $by): ServiceJob
+    {
+        if (! app(TenantContext::class)->tenant()?->setting('jobs.manual_status')) {
+            throw ValidationException::withMessages(['status' => 'Changing a job’s status by hand is switched off in Settings → Preferences.']);
+        }
+
+        return DB::transaction(function () use ($job, $to, $reason, $by) {
+            $job = ServiceJob::whereKey($job->id)->lockForUpdate()->firstOrFail();
+            $from = $job->status;
+            $problem = match (true) {
+                $from === $to => 'The job already has this status.',
+                $from === JobStatus::CancelRequested => 'The technician asked to cancel this job. That must be approved or rejected first.',
+                $job->activeVisit()->exists() => 'A visit is in progress. The technician has to close it first.',
+                default => null,
+            };
+            if ($problem) {
+                throw ValidationException::withMessages(['status' => $problem]);
+            }
+            $last = $job->visits()->reorder('id', 'desc')->first();
+            $job->forceFill([
+                'status' => $to,
+                // Completing a reopened job again keeps the time the technician actually finished.
+                'completed_at' => $to === JobStatus::Completed ? ($last?->status === 'completed' ? $last->end_time : now()) : null,
+                'cancelled_at' => $to === JobStatus::Cancelled ? now() : null,
+                'cancel_reason' => $to === JobStatus::Cancelled ? $reason : null,
+                'cancel_requested_by' => null,
+                'cancel_requested_at' => null,
+                'part_pending_note' => $to === JobStatus::PartPending ? $reason : null,
+                'part_pending_at' => $to === JobStatus::PartPending ? now() : null,
+                'resume_approved_at' => null,
+                'resume_approved_by' => null,
+                'resume_requested_at' => null,
+                'resume_request_note' => null,
+            ])->save();
+            $this->history($job, $to, $by->id, 'Status changed by the office from '.str_replace('_', ' ', $from->value).": $reason");
+            if ($to === JobStatus::Pending) {
+                $this->grantResume($job, $by);
+            }
+
+            return $job;
+        });
+    }
+
     /** The part has arrived: the job goes back to waiting for a visit and the technician is told. */
     public function partReceived(ServiceJob $job, User $by): ServiceJob
     {
