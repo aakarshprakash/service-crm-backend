@@ -19,6 +19,8 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\Support\Arr;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -230,7 +232,8 @@ class JobController extends Controller
     public function update(Request $request, int $id): JsonResponse
     {
         $job = ServiceJob::findOrFail($id);
-        if ($job->status->isFinal()) {
+        $correcting = $job->status === JobStatus::Completed && app(TenantContext::class)->tenant()?->setting('jobs.edit_completed');
+        if ($job->status->isFinal() && ! $correcting) {
             throw ValidationException::withMessages(['status' => 'Closed jobs cannot be edited.']);
         }
         $rules = collect($this->rules())->except(['customer_id', 'assigned_technician_id', 'auto_assign'])
@@ -238,13 +241,34 @@ class JobController extends Controller
         // The External CRM call ID can be added or corrected (e.g. the brand's number arrived after the job was logged).
         // The job's own number (crm_call_id) never changes.
         $rules['external_call_id'] = ['sometimes', ...$this->externalCallIdRules($job->id)];
-        $data = $request->validate($rules, self::EXTERNAL_CALL_ID_MESSAGES);
+        if ($correcting) {
+            $rules['reason'] = ['required', 'string', 'max:400'];
+        }
+        $data = $request->validate($rules, self::EXTERNAL_CALL_ID_MESSAGES + ['reason.required' => 'Say why the completed job is being edited.']);
+        $reason = Arr::pull($data, 'reason');
         $data['customer_id'] = $job->customer_id;
         $this->assertProductBelongsToCustomer($data);
         unset($data['customer_id']);
-        $job->update($data);
+        DB::transaction(function () use ($job, $data, $reason, $request) {
+            $job->update($data);
+            if ($reason) {
+                $this->jobs->history($job, $job->status, $request->user()->id, "Edited after completion: $reason");
+            }
+        });
 
         return $this->ok($job, 'Job updated.');
+    }
+
+    /** The office sets a job's status itself (Settings → Preferences → Jobs), saying why. */
+    public function setStatus(Request $request, int $id): JsonResponse
+    {
+        $data = $request->validate([
+            'status' => ['required', Rule::in(['open', 'pending', 'part_pending', 'completed', 'cancelled'])],
+            'reason' => ['required', 'string', 'max:400'],
+        ], ['reason.required' => 'Say why the status is being changed.']);
+        $job = $this->jobs->setStatus(ServiceJob::findOrFail($id), JobStatus::from($data['status']), $data['reason'], $request->user());
+
+        return $this->ok($job, 'Job is now '.str_replace('_', ' ', $job->status->value).'.');
     }
 
     /** Assign an existing job to the least-loaded technician for its location. */
