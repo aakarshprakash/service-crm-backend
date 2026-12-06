@@ -92,6 +92,7 @@ class ExpenseClaimController extends Controller
     public function index(Request $request): JsonResponse
     {
         $request->validate([
+            'id' => ['nullable', 'integer'],
             'from' => ['nullable', 'date'],
             'to' => ['nullable', 'date'],
             'category_id' => ['nullable', 'integer'],
@@ -168,6 +169,8 @@ class ExpenseClaimController extends Controller
     private function filtered(Request $request)
     {
         return ExpenseClaim::query()
+            // One claim, as opened from a notification.
+            ->when($request->filled('id'), fn ($q) => $q->whereKey($request->integer('id')))
             ->when($request->filled('user_id'), fn ($q) => $q->where('user_id', $request->integer('user_id')))
             ->when($request->filled('role'), fn ($q) => $q->whereHas('user', fn ($u) => $u->where('role', $request->string('role'))))
             ->when($request->filled('category_id'), fn ($q) => $q->where('expense_category_id', $request->integer('category_id')))
