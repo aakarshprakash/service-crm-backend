@@ -92,6 +92,10 @@ class WebUpdatesTest extends TestCase
         $b = $claim(25000);
         $decided = $claim(5000, 'rejected');
 
+        // A notification opens one claim, whatever its status.
+        $this->actingAsUser($admin)->getJson("/api/v1/expense-claims?id={$decided}")
+            ->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.id', $decided);
+
         $this->actingAsUser($tech)->postJson('/api/v1/expense-claims/approve-group', ['ids' => [$a, $b], 'payment_method' => 'cash'])->assertForbidden();
 
         $this->actingAsUser($admin);

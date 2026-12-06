@@ -3,6 +3,9 @@
 namespace Tests\Feature;
 
 use App\Enums\Role;
+use App\Models\Expense;
+use App\Models\ExpenseCategory;
+use App\Models\ExpenseClaim;
 use App\Models\Invoice;
 use App\Models\Tenant;
 use App\Models\User;
@@ -184,6 +187,87 @@ class CashCloseTest extends TestCase
             ->assertOk()
             ->assertJsonPath('data.close.id', $closeId)
             ->assertJsonPath('data.close.technician.id', $this->tech->id);
+    }
+
+    private function claim(string $paidFrom, int $amount): int
+    {
+        return $this->inTenant($this->tenant, fn () => ExpenseClaim::create([
+            'user_id' => $this->tech->id, 'expense_category_id' => ExpenseCategory::query()->value('id') ?? ExpenseCategory::create(['name' => 'Petrol'])->id,
+            'claim_date' => $this->today(), 'amount' => $amount, 'paid_from' => $paidFrom, 'status' => 'pending',
+        ])->id);
+    }
+
+    public function test_spending_more_than_collected_carries_the_amount_owed_to_the_next_close(): void
+    {
+        $id = $this->claim('cash_in_hand', 50000);
+        $this->actingAsUser($this->accountant);
+        $this->postJson("/api/v1/expense-claims/{$id}/approve")->assertOk();
+        // Closing on a technician's behalf is for admins.
+        $this->actingAsUser(User::where('tenant_id', $this->tenant->id)->where('role', 'admin')->first());
+
+        $close = $this->postJson('/api/v1/accounts/cash-close', ['technician_id' => $this->tech->id, 'date' => $this->today(), 'amount_confirmed' => 0])
+            ->assertCreated()->assertJsonPath('data.expected_in_hand', -50000)->json('data.id');
+        $this->patchJson("/api/v1/accounts/cash-close/{$close}/verify", ['amount_verified' => 0])
+            ->assertOk()
+            ->assertJsonPath('data.discrepancy_amount', 0)
+            ->assertJsonPath('data.closing_balance', -50000)
+            ->assertJsonPath('data.status', 'closed');
+        $this->getJson('/api/v1/accounts/cash-close?discrepancy=1')->assertJsonCount(0, 'data');
+
+        Carbon::setTestNow(now()->addDay());
+        $this->collect(100000, 'cash', 100000);
+        $this->actingAsUser($this->accountant)->getJson('/api/v1/accounts/cash-summary?technician_id='.$this->tech->id.'&date='.$this->today())
+            ->assertJsonPath('data.opening_balance', -50000)
+            ->assertJsonPath('data.expected_in_hand', 50000);
+        Carbon::setTestNow();
+    }
+
+    public function test_expenses_the_office_entered_for_the_technician_are_added_to_the_hand_over(): void
+    {
+        $this->collect(100000, 'cash', 100000);
+        $claim = $this->claim('cash_in_hand', 5000);
+        $id = $this->inTenant($this->tenant, fn () => Expense::create([
+            'user_id' => $this->tech->id, 'expense_category_id' => ExpenseCategory::query()->value('id'),
+            'expense_date' => $this->today(), 'amount' => 25000, 'payment_method' => 'upi', 'created_by' => $this->accountant->id,
+        ])->id);
+        $this->actingAsUser($this->accountant);
+        // A claim's own booked expense is listed once, as the claim.
+        $this->postJson("/api/v1/expense-claims/{$claim}/approve")->assertOk();
+        $url = '/api/v1/accounts/cash-summary?technician_id='.$this->tech->id.'&date='.$this->today();
+
+        $this->getJson($url)->assertOk()
+            ->assertJsonCount(1, 'data.office_expenses')
+            ->assertJsonPath('data.office_expenses.0.id', $id)
+            // Everything the edit form saves, so editing from the popup wipes nothing.
+            ->assertJsonStructure(['data' => ['office_expenses' => [['expense_category_id', 'reference_no', 'branch_id', 'user_id']]]])
+            ->assertJsonPath('data.expected_in_hand', 120000);
+        $this->actingAsUser($this->tech)->getJson($url)->assertOk()->assertJsonCount(1, 'data.office_expenses');
+    }
+
+    public function test_office_adds_an_approved_expense_for_a_technician(): void
+    {
+        $this->collect(100000, 'cash', 100000);
+        $category = $this->inTenant($this->tenant, fn () => ExpenseCategory::query()->value('id') ?? ExpenseCategory::create(['name' => 'Petrol'])->id);
+        $data = ['user_id' => $this->tech->id, 'expense_category_id' => $category, 'amount' => 20000, 'claim_date' => $this->today(), 'paid_by' => 'upi'];
+
+        $this->actingAsUser($this->tech)->postJson('/api/v1/expense-claims', $data)->assertForbidden();
+        // How the bill was paid is required, and kept for the record.
+        $this->actingAsUser($this->accountant)->postJson('/api/v1/expense-claims', ['paid_by' => null] + $data)->assertStatus(422)->assertJsonValidationErrors('paid_by');
+        // Always on their balance, whatever an older screen sends.
+        $this->postJson('/api/v1/expense-claims', ['paid_from' => 'own_money'] + $data)
+            ->assertCreated()->assertJsonPath('data.status', 'approved')->assertJsonPath('data.paid_from', 'cash_in_hand')->assertJsonPath('data.paid_by', 'upi');
+
+        $url = '/api/v1/accounts/cash-summary?technician_id='.$this->tech->id.'&date='.$this->today();
+        $this->getJson($url)->assertJsonPath('data.expected_in_hand', 80000)->assertJsonCount(0, 'data.office_expenses');
+
+        // Added while a handover waits to be checked: it comes off that handover.
+        $close = $this->actingAsUser($this->tech)->postJson('/api/v1/accounts/cash-close', ['date' => $this->today(), 'amount_confirmed' => 80000])->json('data.id');
+        $this->actingAsUser($this->accountant)->postJson('/api/v1/expense-claims', ['amount' => 5000, 'cash_close_id' => $close] + $data)->assertCreated();
+        $this->getJson($url)->assertJsonPath('data.expected_in_hand', 75000)->assertJsonPath('data.expenses', 25000);
+
+        // Once checked, the handover can't take any more.
+        $this->patchJson("/api/v1/accounts/cash-close/{$close}/verify", ['amount_verified' => 75000])->assertOk();
+        $this->postJson('/api/v1/expense-claims', ['cash_close_id' => $close] + $data)->assertStatus(422)->assertJsonValidationErrors('claim');
     }
 
     public function test_technician_cannot_see_other_technicians_cash(): void

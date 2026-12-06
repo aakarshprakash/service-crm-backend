@@ -13,6 +13,7 @@ use App\Http\Controllers\Api\V1\ExpenseController;
 use App\Http\Controllers\Api\V1\IncomeController;
 use App\Http\Controllers\Api\V1\HrController;
 use App\Http\Controllers\Api\V1\AuthController;
+use App\Http\Controllers\Api\V1\CashAdvanceController;
 use App\Http\Controllers\Api\V1\CashCloseController;
 use App\Http\Controllers\Api\V1\CustomerController;
 use App\Http\Controllers\Api\V1\DashboardController;
@@ -300,6 +301,7 @@ Route::prefix('v1')->group(function () {
             Route::delete('incomes/{id}', [IncomeController::class, 'destroy'])->whereNumber('id');
             Route::get('expense-claims', [ExpenseClaimController::class, 'index']);
             Route::patch('expense-claims/{id}', [ExpenseClaimController::class, 'update'])->whereNumber('id');
+            Route::post('expense-claims', [ExpenseClaimController::class, 'storeForStaff']);
             Route::post('expense-claims/{id}/approve', [ExpenseClaimController::class, 'approve'])->whereNumber('id');
             Route::post('expense-claims/approve-group', [ExpenseClaimController::class, 'approveGroup']);
             Route::post('expense-claims/{id}/reject', [ExpenseClaimController::class, 'reject'])->whereNumber('id');
@@ -443,6 +445,11 @@ Route::prefix('v1')->group(function () {
                 Route::patch('cash-close/{id}/verify', [CashCloseController::class, 'verify'])->whereNumber('id');
                 Route::post('cash-close/{id}/deposit', [CashCloseController::class, 'deposit'])->whereNumber('id');
                 Route::post('cash-close/{id}/revert', [CashCloseController::class, 'revert'])->whereNumber('id')->middleware('throttle:30,1');
+            });
+            // Advances to technicians for job expenses.
+            Route::middleware('can:expenses.manage')->group(function () {
+                Route::post('advances', [CashAdvanceController::class, 'store']);
+                Route::delete('advances/{id}', [CashAdvanceController::class, 'destroy'])->whereNumber('id');
             });
         });
 

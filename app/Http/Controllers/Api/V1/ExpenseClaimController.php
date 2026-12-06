@@ -7,6 +7,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Expense;
 use App\Models\ExpenseClaim;
 use App\Models\ServiceJob;
+use App\Models\User;
 use App\Services\ExpenseClaimService;
 use App\Support\TenantContext;
 use Illuminate\Http\JsonResponse;
@@ -50,7 +51,6 @@ class ExpenseClaimController extends Controller
             'expense_category_id' => ['required', 'integer', Rule::exists('expense_categories', 'id')->where('tenant_id', $tenant->id)->where('is_active', true)],
             'amount' => ['required', 'integer', 'min:100', 'max:10000000'],
             'claim_date' => ['required', 'date', 'before_or_equal:'.now($tenant->timezone)->toDateString(), 'after_or_equal:'.now($tenant->timezone)->subDays(60)->toDateString()],
-            'paid_from' => ['required', Rule::in(ExpenseClaim::PAID_FROM)],
             'job_id' => ['nullable', 'integer'],
             'description' => ['nullable', 'string', 'max:500'],
         ], [
@@ -64,11 +64,8 @@ class ExpenseClaimController extends Controller
                 throw ValidationException::withMessages(['job_id' => 'Select one of your jobs.']);
             }
         }
-        if ($data['paid_from'] === 'cash_in_hand' && $user->role !== Role::Technician) {
-            throw ValidationException::withMessages(['paid_from' => 'Only technicians carry collected cash.']);
-        }
-
-        $claim = $this->claims->submit($user, $data);
+        // Older app versions still send "paid from": it is decided by who the claim is from.
+        $claim = $this->claims->submit($user, ['paid_from' => ExpenseClaim::paidFromFor($user)] + $data);
 
         return $this->created($claim->load(['category:id,name', 'job:id,crm_call_id']), 'Expense submitted for approval.');
     }
@@ -95,6 +92,7 @@ class ExpenseClaimController extends Controller
     public function index(Request $request): JsonResponse
     {
         $request->validate([
+            'id' => ['nullable', 'integer'],
             'from' => ['nullable', 'date'],
             'to' => ['nullable', 'date'],
             'category_id' => ['nullable', 'integer'],
@@ -118,7 +116,7 @@ class ExpenseClaimController extends Controller
         ]);
     }
 
-    /** The office corrects a claim still waiting for a decision (wrong amount, category or "paid from"). */
+    /** The office corrects a claim still waiting for a decision (wrong amount, category, date or note). */
     public function update(Request $request, int $id): JsonResponse
     {
         $tenant = app(TenantContext::class)->tenant();
@@ -127,15 +125,35 @@ class ExpenseClaimController extends Controller
             'expense_category_id' => ['required', 'integer', Rule::exists('expense_categories', 'id')->where('tenant_id', $tenant->id)],
             'amount' => ['required', 'integer', 'min:100', 'max:10000000'],
             'claim_date' => ['required', 'date_format:Y-m-d', 'before_or_equal:'.now($tenant->timezone)->toDateString()],
-            'paid_from' => ['required', Rule::in(ExpenseClaim::PAID_FROM)],
             'description' => ['nullable', 'string', 'max:500'],
         ], ['amount.min' => 'Enter an amount of at least 1.']);
-        if ($data['paid_from'] === 'cash_in_hand' && $claim->user?->role !== Role::Technician) {
-            throw ValidationException::withMessages(['paid_from' => 'Only technicians carry collected cash.']);
-        }
-        $claim = $this->claims->edit($claim, $data);
+        $claim = $this->claims->edit($claim, ['paid_from' => $claim->paid_from] + $data);
 
         return $this->ok($claim->load(['user:id,name', 'category:id,name']), 'Expense claim updated.');
+    }
+
+    /** The office records what a technician spent. It is approved as it is made: no second step. */
+    public function storeForStaff(Request $request): JsonResponse
+    {
+        $tenant = app(TenantContext::class)->tenant();
+        $data = $request->validate([
+            'user_id' => ['required', 'integer', Rule::exists('users', 'id')->where('tenant_id', $tenant->id)->where('role', Role::Technician->value)],
+            'expense_category_id' => ['required', 'integer', Rule::exists('expense_categories', 'id')->where('tenant_id', $tenant->id)->where('is_active', true)],
+            'amount' => ['required', 'integer', 'min:100', 'max:10000000'],
+            'claim_date' => ['required', 'date_format:Y-m-d', 'before_or_equal:'.now($tenant->timezone)->toDateString()],
+            'description' => ['nullable', 'string', 'max:500'],
+            'cash_close_id' => ['nullable', 'integer'],
+            // How the bill was paid. For the record: it goes on their balance either way.
+            'paid_by' => ['required', Rule::in(Expense::METHODS)],
+        ], [
+            'user_id.exists' => 'Select a technician.',
+            'paid_by.required' => 'Select how it was paid.',
+            'amount.min' => 'Enter an amount of at least 1.',
+        ], ['expense_category_id' => 'category', 'claim_date' => 'date']);
+        // It goes on the technician's balance, like an expense they add themselves.
+        $claim = $this->claims->recordForStaff(User::findOrFail($data['user_id']), ['paid_from' => 'cash_in_hand'] + $data, $request->user());
+
+        return $this->created($claim->load(['user:id,name', 'category:id,name']), 'Expense added.');
     }
 
     /** Undo an approval: the booked expense is removed and the claim waits for a decision again. */
@@ -151,6 +169,8 @@ class ExpenseClaimController extends Controller
     private function filtered(Request $request)
     {
         return ExpenseClaim::query()
+            // One claim, as opened from a notification.
+            ->when($request->filled('id'), fn ($q) => $q->whereKey($request->integer('id')))
             ->when($request->filled('user_id'), fn ($q) => $q->where('user_id', $request->integer('user_id')))
             ->when($request->filled('role'), fn ($q) => $q->whereHas('user', fn ($u) => $u->where('role', $request->string('role'))))
             ->when($request->filled('category_id'), fn ($q) => $q->where('expense_category_id', $request->integer('category_id')))

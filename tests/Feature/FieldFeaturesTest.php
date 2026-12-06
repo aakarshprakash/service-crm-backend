@@ -95,42 +95,45 @@ class FieldFeaturesTest extends TestCase
         $this->postJson("/api/v1/expense-claims/{$claimId}/approve")->assertStatus(422);
     }
 
-    public function test_cash_claims_cannot_exceed_the_cash_held(): void
+    public function test_a_technicians_expenses_go_on_their_balance_whatever_they_hold(): void
     {
         ['tenant' => $tenant, 'tech' => $tech, 'job' => $job, 'category' => $category] = $this->setUpField();
         $today = now($tenant->timezone)->toDateString();
-        $claim = fn (int $amount, string $from = 'cash_in_hand', ?string $date = null) => $this->postJson('/api/v1/my/expenses', [
-            'expense_category_id' => $category->id, 'amount' => $amount, 'claim_date' => $date ?? $today, 'paid_from' => $from,
+        $claim = fn (int $amount, array $extra = []) => $this->postJson('/api/v1/my/expenses', $extra + [
+            'expense_category_id' => $category->id, 'amount' => $amount, 'claim_date' => $today,
         ]);
 
-        // Nothing collected: only own money.
+        // Nothing collected yet: the office owes them. An older app still sending "own money" is the same.
         $this->punchIn($tech);
         $this->actingAsUser($tech);
-        $claim(50000)->assertStatus(422)->assertJsonValidationErrors('paid_from');
-        $claim(50000, 'own_money')->assertCreated();
+        $claim(50000)->assertCreated()->assertJsonPath('data.paid_from', 'cash_in_hand');
+        $claim(10000, ['paid_from' => 'own_money'])->assertCreated()->assertJsonPath('data.paid_from', 'cash_in_hand');
+        $this->getJson('/api/v1/accounts/cash-summary?date='.$today)->assertJsonPath('data.expected_in_hand', -60000);
 
-        // Cash collected today can't pay for yesterday, and claims use it up.
         $this->collectCash($tenant, $tech, $job, 100000);
         $this->punchIn($tech);
         $this->actingAsUser($tech);
-        $claim(10000, 'cash_in_hand', now($tenant->timezone)->subDay()->toDateString())->assertStatus(422);
-        $claim(60000)->assertCreated();
-        $claim(40001)->assertStatus(422);
-        $claim(40000)->assertCreated();
+        $this->getJson('/api/v1/accounts/cash-summary?date='.$today)->assertJsonPath('data.expected_in_hand', 40000);
     }
 
-    public function test_technician_cannot_submit_a_cash_close_below_zero(): void
+    public function test_a_technician_closes_a_day_when_the_office_owes_them_and_the_office_pays_it(): void
     {
-        ['tenant' => $tenant, 'tech' => $tech, 'category' => $category] = $this->setUpField();
+        ['tenant' => $tenant, 'tech' => $tech, 'admin' => $admin, 'category' => $category] = $this->setUpField();
         $today = now($tenant->timezone)->toDateString();
-        // A claim saved before cash claims were checked against the cash held.
-        $this->inTenant($tenant, fn () => ExpenseClaim::create(['user_id' => $tech->id, 'expense_category_id' => $category->id,
-            'claim_date' => $today, 'amount' => 50000, 'paid_from' => 'cash_in_hand', 'status' => 'pending']));
-
         $this->punchIn($tech);
-        $this->actingAsUser($tech)->postJson('/api/v1/accounts/cash-close', ['date' => $today, 'amount_confirmed' => 20000, 'remarks' => 'Petrol only'])
-            ->assertStatus(422)->assertJsonValidationErrors('date');
-        $this->assertSame(0, $this->inTenant($tenant, fn () => CashClose::count()));
+        $this->actingAsUser($tech);
+        $claimId = $this->postJson('/api/v1/my/expenses', ['expense_category_id' => $category->id, 'amount' => 50000, 'claim_date' => $today])->json('data.id');
+
+        // Nothing to hand over.
+        $closeId = $this->postJson('/api/v1/accounts/cash-close', ['date' => $today, 'amount_confirmed' => 0])
+            ->assertCreated()->assertJsonPath('data.expected_in_hand', -50000)->json('data.id');
+
+        $this->forgetGuards()->actingAsUser($admin);
+        $this->postJson("/api/v1/expense-claims/{$claimId}/approve")->assertOk();
+        $this->patchJson("/api/v1/accounts/cash-close/{$closeId}/verify", ['amount_verified' => 0])
+            ->assertOk()->assertJsonPath('data.discrepancy_amount', 0)->assertJsonPath('data.closing_balance', -50000);
+        $this->postJson('/api/v1/accounts/advances', ['technician_id' => $tech->id, 'amount' => 50000, 'given_on' => $today, 'method' => 'upi'])->assertCreated();
+        $this->getJson('/api/v1/accounts/ledger?technician_id='.$tech->id)->assertJsonPath('data.cash_in_hand', 0);
     }
 
     public function test_office_can_edit_a_pending_claim_and_the_cash_close_follows(): void
@@ -149,20 +152,16 @@ class FieldFeaturesTest extends TestCase
         $edit = fn (array $changes) => $this->patchJson("/api/v1/expense-claims/{$claimId}", $changes + $claim);
         $close = fn () => $this->inTenant($tenant, fn () => CashClose::find($closeId));
 
-        // More than the cash held is refused and changes nothing.
-        $edit(['amount' => 100001])->assertStatus(422)->assertJsonValidationErrors('paid_from');
-        $this->assertSame(70000, $close()->expected_in_hand);
-
         $edit(['amount' => 100000])->assertOk()->assertJsonPath('data.amount', 100000);
         $this->assertSame([100000, 0], [$close()->total_expenses, $close()->expected_in_hand]);
 
-        // Own money: it leaves the handover and the cash is owed again.
-        $edit(['paid_from' => 'own_money'])->assertOk()->assertJsonPath('data.cash_close_id', null);
-        $this->assertSame([0, 100000, 100000], [$close()->total_expenses, $close()->expected_in_hand, $close()->closing_balance]);
+        // More than they collected: the office owes them the difference. "Paid from" can't be changed.
+        $edit(['amount' => 120000, 'paid_from' => 'own_money'])->assertOk()->assertJsonPath('data.paid_from', 'cash_in_hand');
+        $this->assertSame([120000, -20000, -20000], [$close()->total_expenses, $close()->expected_in_hand, $close()->closing_balance]);
         $this->assertTrue($this->inTenant($tenant, fn () => \App\Models\AuditLog::where('action', 'expense_claim.edited')->where('model_id', $claimId)->exists()));
         $this->assertTrue(NotificationLog::where('user_id', $tech->id)->where('type', 'expense_claim_decided')->exists());
 
-        $this->postJson("/api/v1/expense-claims/{$claimId}/approve", ['payment_method' => 'cash'])->assertOk();
+        $this->postJson("/api/v1/expense-claims/{$claimId}/approve")->assertOk();
         $edit([])->assertStatus(422)->assertJsonValidationErrors('claim');
     }
 
@@ -226,7 +225,7 @@ class FieldFeaturesTest extends TestCase
         $this->punchIn($tech);
         $this->actingAsUser($tech);
         $cashClaim = $this->postJson('/api/v1/my/expenses', ['expense_category_id' => $category->id, 'amount' => 30000, 'claim_date' => $today, 'paid_from' => 'cash_in_hand'])->json('data.id');
-        $ownClaim = $this->postJson('/api/v1/my/expenses', ['expense_category_id' => $category->id, 'amount' => 5000, 'claim_date' => $today, 'paid_from' => 'own_money'])->json('data.id');
+        $ownClaim = $this->postJson('/api/v1/my/expenses', ['expense_category_id' => $category->id, 'amount' => 5000, 'claim_date' => $today])->json('data.id');
 
         $this->forgetGuards()->actingAsUser($admin);
         $this->postJson("/api/v1/expense-claims/{$cashClaim}/approve")->assertOk();
@@ -239,14 +238,13 @@ class FieldFeaturesTest extends TestCase
         $this->postJson("/api/v1/expense-claims/{$cashClaim}/revert", ['reason' => 'Approved by mistake'])->assertOk()->assertJsonPath('data.status', 'pending');
         $this->assertSame(0, $this->inTenant($tenant, fn () => Expense::count()));
         $this->assertTrue($this->inTenant($tenant, fn () => \App\Models\AuditLog::where('action', 'expense_claim.reverted')->where('model_id', $cashClaim)->exists()));
-        // Still paid from the cash, so what the technician hands over doesn't change.
-        $this->getJson("/api/v1/accounts/cash-summary?technician_id={$tech->id}&date={$today}")->assertOk()->assertJsonPath('data.expected_in_hand', 70000);
+        // Still on their balance (waiting claims count too), so what the technician hands over doesn't change.
+        $this->getJson("/api/v1/accounts/cash-summary?technician_id={$tech->id}&date={$today}")->assertOk()->assertJsonPath('data.expected_in_hand', 65000);
         $this->postJson("/api/v1/expense-claims/{$cashClaim}/revert", ['reason' => 'Again'])->assertStatus(422);
 
-        // Filters for the cash screen: technicians, paid from, dates; totals per status follow them.
-        $this->getJson('/api/v1/expense-claims?role=technician&paid_from=own_money')->assertOk()
-            ->assertJsonCount(1, 'data')->assertJsonPath('meta.totals.pending.count', 1)->assertJsonPath('meta.totals.pending.amount', 5000);
-        $this->getJson('/api/v1/expense-claims?role=technician')->assertOk()->assertJsonPath('meta.totals.pending.amount', 35000);
+        // Filters for the cash screen: technicians, dates; totals per status follow them.
+        $this->getJson('/api/v1/expense-claims?role=technician')->assertOk()
+            ->assertJsonCount(2, 'data')->assertJsonPath('meta.totals.pending.count', 2)->assertJsonPath('meta.totals.pending.amount', 35000);
         $this->getJson('/api/v1/expense-claims?from='.now($tenant->timezone)->addDay()->toDateString())->assertOk()->assertJsonCount(0, 'data');
         $this->getJson('/api/v1/expense-claims?role=accountant')->assertOk()->assertJsonCount(0, 'data');
 
@@ -254,7 +252,7 @@ class FieldFeaturesTest extends TestCase
         $this->assertSame(1, $this->inTenant($tenant, fn () => Expense::count()));
     }
 
-    public function test_own_money_claim_needs_reimbursement_method_and_rules(): void
+    public function test_claim_rules_and_office_staff_are_paid_back_on_approval(): void
     {
         ['tenant' => $tenant, 'tech' => $tech, 'admin' => $admin, 'category' => $category] = $this->setUpField();
         $other = $this->makeUser($tenant, Role::Technician);
@@ -263,23 +261,18 @@ class FieldFeaturesTest extends TestCase
 
         $this->punchIn($tech);
         $this->actingAsUser($tech);
-        $this->postJson('/api/v1/my/expenses', ['expense_category_id' => $category->id, 'amount' => 5000, 'claim_date' => $today, 'paid_from' => 'own_money', 'job_id' => $otherJob->id])
+        $this->postJson('/api/v1/my/expenses', ['expense_category_id' => $category->id, 'amount' => 5000, 'claim_date' => $today, 'job_id' => $otherJob->id])
             ->assertStatus(422)->assertJsonValidationErrors('job_id');
-        $this->postJson('/api/v1/my/expenses', ['expense_category_id' => $category->id, 'amount' => 5000, 'claim_date' => now()->addDays(3)->toDateString(), 'paid_from' => 'own_money'])
+        $this->postJson('/api/v1/my/expenses', ['expense_category_id' => $category->id, 'amount' => 5000, 'claim_date' => now()->addDays(3)->toDateString()])
             ->assertStatus(422)->assertJsonValidationErrors('claim_date');
-        $claimId = $this->postJson('/api/v1/my/expenses', ['expense_category_id' => $category->id, 'amount' => 5000, 'claim_date' => $today, 'paid_from' => 'own_money'])->json('data.id');
 
-        // Own-money claims don't touch the cash close.
-        $this->getJson('/api/v1/accounts/cash-summary?date='.$today)->assertJsonPath('data.expenses', 0);
-
+        // Office staff hold no company cash: theirs is paid back when approved, a way to pay it is needed.
         $this->actingAsUser($admin);
+        $claimId = $this->postJson('/api/v1/my/expenses', ['expense_category_id' => $category->id, 'amount' => 5000, 'claim_date' => $today, 'paid_from' => 'cash_in_hand'])
+            ->assertCreated()->assertJsonPath('data.paid_from', 'own_money')->json('data.id');
         $this->postJson("/api/v1/expense-claims/{$claimId}/approve")->assertStatus(422)->assertJsonValidationErrors('payment_method');
         $this->postJson("/api/v1/expense-claims/{$claimId}/approve", ['payment_method' => 'upi'])->assertOk();
         $this->assertSame('upi', $this->inTenant($tenant, fn () => Expense::firstOrFail())->payment_method);
-
-        // Office staff can claim own money, never "cash in hand".
-        $this->postJson('/api/v1/my/expenses', ['expense_category_id' => $category->id, 'amount' => 5000, 'claim_date' => $today, 'paid_from' => 'cash_in_hand'])
-            ->assertStatus(422)->assertJsonValidationErrors('paid_from');
     }
 
     public function test_voice_notes_upload_play_and_delete(): void

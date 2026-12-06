@@ -15,7 +15,7 @@ class Expense extends Model
 
     protected $fillable = [
         'expense_date', 'expense_category_id', 'amount', 'payment_method', 'paid_to', 'reference_no',
-        'description', 'branch_id', 'user_id', 'created_by',
+        'description', 'branch_id', 'user_id', 'created_by', 'cash_close_id',
     ];
 
     protected function casts(): array

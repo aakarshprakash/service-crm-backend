@@ -85,7 +85,8 @@ class SpeedTest extends TestCase
             $queries = count(DB::getQueryLog());
             DB::disableQueryLog();
 
-            $this->assertSame(4, $queries);
+            // Closes, deposits, open collections, open claims, open advances and open office expenses.
+            $this->assertSame(6, $queries);
             $this->assertSame(90000, $all[$techs[0]->id]);
             $this->assertSame(90000, $all[$techs[3]->id]);
             $this->assertSame(0, $all[$techs[1]->id]);
