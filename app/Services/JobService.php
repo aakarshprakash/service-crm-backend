@@ -68,6 +68,14 @@ class JobService
         if ($scheduledAt) {
             $job->scheduled_at = $scheduledAt;
         }
+        // A pending job handed to another technician is a fresh visit for them: if it's due today (or overdue) it
+        // is Open again. Only a visit date on a later day keeps it Pending. Set directly, not via transition().
+        if ($reassigned && $job->status === JobStatus::Pending) {
+            $tz = Tenant::cached($job->tenant_id)->timezone;
+            if (! $job->scheduled_at || $job->scheduled_at->timezone($tz)->startOfDay()->lte(now($tz)->startOfDay())) {
+                $job->status = JobStatus::Open;
+            }
+        }
         $job->save();
         $this->history($job, $job->status, $by->id, $note ?? (($reassigned ? 'Reassigned' : 'Assigned')." to {$technician->name}"));
 

@@ -75,6 +75,30 @@ class PendingVisitCarryOverTest extends TestCase
         $this->getJson("/api/v1/visits/{$visit}")->assertJsonCount(1, 'data.images')->assertJsonCount(0, 'data.voice_notes');
     }
 
+    public function test_a_pending_job_reassigned_for_today_is_open_again_but_a_later_day_stays_pending(): void
+    {
+        $other = $this->punchIn($this->makeUser($this->tenant, Role::Technician));
+        $tz = $this->tenant->timezone;
+
+        // Left pending with today's visit date, then handed to someone else: Open for them.
+        $today = $this->leftPendingWithUploads();
+        $this->forgetGuards()->actingAsUser($this->ctx['admin']);
+        $this->patchJson("/api/v1/jobs/{$today}/assign", ['technician_id' => $other->id])->assertOk()
+            ->assertJsonPath('data.status', 'open')->assertJsonPath('data.needs_resume_approval', false);
+
+        // Left pending, visit moved to a later day, then reassigned without a new date: still Pending.
+        $later = $this->leftPendingWithUploads();
+        $this->forgetGuards()->actingAsUser($this->ctx['admin']);
+        $this->patchJson("/api/v1/jobs/{$later}/assign", ['technician_id' => $other->id, 'scheduled_at' => now($tz)->addDays(2)->toDateTimeString()])->assertOk()
+            ->assertJsonPath('data.status', 'pending');
+
+        // Same technician saved again on a pending job never flips it.
+        $same = $this->leftPendingWithUploads();
+        $this->forgetGuards()->actingAsUser($this->ctx['admin']);
+        $this->patchJson("/api/v1/jobs/{$same}/assign", ['technician_id' => $this->tech->id])->assertOk()
+            ->assertJsonPath('data.status', 'pending');
+    }
+
     public function test_the_same_technician_resuming_gets_them_too_and_the_first_visit_keeps_its_charges(): void
     {
         $jobId = $this->leftPendingWithUploads();
