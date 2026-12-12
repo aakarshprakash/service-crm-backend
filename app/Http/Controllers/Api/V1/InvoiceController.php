@@ -97,7 +97,7 @@ class InvoiceController extends Controller
     public function show(Request $request, int $id): JsonResponse
     {
         $invoice = $this->scoped($request)->with([
-            'customer', 'branch:id,name', 'payments.collector:id,name', 'creator:id,name', 'items.item:id,code,name,unit_of_measure,unit_price,gst_rate,hsn_code',
+            'customer', 'branch:id,name', 'payments.collector:id,name', 'payments.corrector:id,name', 'creator:id,name', 'items.item:id,code,name,unit_of_measure,unit_price,gst_rate,hsn_code',
             'job:id,crm_call_id,status,customer_product_id,assigned_technician_id', 'job.technician:id,name',
             'job.visits' => fn ($q) => $q->where('status', '!=', 'in_progress'),
             'job.visits.actionTaken:id,name', 'job.visits.technician:id,name', 'job.visits.inventoryUsage.item:id,code,name,unit_of_measure,hsn_code',
@@ -159,6 +159,32 @@ class InvoiceController extends Controller
         return $this->created($payment, "Payment recorded. Receipt {$payment->receipt_number}.");
     }
 
+    /**
+     * Correct a receipt recorded wrongly (cash taken as UPI, the wrong amount, entered by the office for a technician,
+     * the wrong day), instead of deleting it and entering it again. Only the fields sent change; a reason is required.
+     */
+    public function correctPayment(Request $request, int $id): JsonResponse
+    {
+        $tenantId = app(TenantContext::class)->id();
+        $data = $request->validate([
+            'amount' => ['sometimes', 'integer', 'min:1', 'max:100000000'],
+            'method' => ['sometimes', Rule::in(['cash', 'upi', 'cheque', 'bank_transfer'])],
+            // null: taken at the office (counter), not by a person in the field.
+            'collected_by' => ['sometimes', 'nullable', 'integer', Rule::exists('users', 'id')->where('tenant_id', $tenantId)->whereNot('role', 'customer')],
+            'paid_on' => ['sometimes', 'date_format:Y-m-d', 'before_or_equal:'.CarbonImmutable::now(app(TenantContext::class)->tenant()->timezone)->toDateString()],
+            'reference_no' => ['sometimes', 'nullable', 'string', 'max:100'],
+            'reason' => ['required', 'string', 'min:5', 'max:500'],
+        ], [
+            'reason.required' => 'Write why the receipt is being corrected.',
+            'reason.min' => 'Write a clear reason (at least 5 characters).',
+            'paid_on.before_or_equal' => 'The date can’t be in the future.',
+            'collected_by.exists' => 'Pick someone from your team.',
+        ]);
+        $payment = $this->payments->correct(Payment::findOrFail($id), $data, $request->user());
+
+        return $this->ok($payment, "Receipt {$payment->receipt_number} corrected.");
+    }
+
     /** Send the payment link / balance reminder by SMS / WhatsApp. */
     public function sendReminder(int $id, NotificationService $notifications): JsonResponse
     {
@@ -190,7 +216,7 @@ class InvoiceController extends Controller
                     ->orWhereHas('invoice', fn ($i) => $i->where('invoice_number', 'like', $like)->orWhereHas('customer', fn ($c) => $c->where('name', 'like', $like))));
             });
         $byMethod = (clone $query)->where('status', 'success')->selectRaw('method, SUM(amount) as t')->groupBy('method')->pluck('t', 'method')->map(fn ($v) => (int) $v);
-        $rows = $query->with(['invoice:id,invoice_number,customer_id', 'invoice.customer:id,name', 'collector:id,name'])
+        $rows = $query->with(['invoice:id,invoice_number,customer_id', 'invoice.customer:id,name', 'collector:id,name', 'corrector:id,name'])
             ->latest('paid_at')->latest('id')->paginate($this->perPage($request));
 
         return $this->paginated($rows, null, ['total_amount' => (int) $byMethod->sum(), 'by_method' => $byMethod]);

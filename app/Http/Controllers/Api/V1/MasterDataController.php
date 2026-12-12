@@ -102,6 +102,9 @@ class MasterDataController extends Controller
                 'estimates' => $tenant->setting('gst.estimates'),
                 'estimate_prices' => $tenant->setting('gst.estimate_prices'),
                 'walkin_prices' => $tenant->setting('gst.walkin_prices'),
+                // The server takes a payment split across two methods when a visit closes (split_method / split_amount).
+                // The technician app offers the split only when this is here, so it never sends one an older server drops.
+                'split_payments' => true,
             ],
             // The company signature and stamp: whether they are uploaded, and whether a new estimate shows them by default.
             'signature' => [

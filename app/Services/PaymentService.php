@@ -3,13 +3,16 @@
 namespace App\Services;
 
 use App\Enums\PaymentMethod;
+use App\Models\CashClose;
 use App\Models\Invoice;
 use App\Models\Payment;
 use App\Models\Tenant;
+use App\Models\User;
 use App\Services\Payments\PaymentGatewayManager;
 use App\Support\Money;
 use App\Support\DocumentNumber;
 use App\Support\TenantContext;
+use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -64,9 +67,120 @@ class PaymentService
             return $payment;
         });
 
-        $this->notifyReceived($invoice->fresh(), $payment);
+        // A split payment (part cash, part UPI) sends the customer one message for both parts: see notifyReceived().
+        if ($meta['notify'] ?? true) {
+            $this->notifyReceived($invoice->fresh(), [$payment]);
+        }
 
         return $payment;
+    }
+
+    /**
+     * Accounts correct a receipt that was recorded wrongly: the method (cash taken as UPI), the amount, who collected
+     * it, its date or reference. The receipt keeps its number; the change and the reason are on it and in the audit log.
+     * A receipt already taken into a technician's cash close can't change until that close is reverted.
+     *
+     * @param  array{amount?: int, method?: string, collected_by?: int|null, paid_on?: string, reference_no?: string|null, reason: string}  $data
+     */
+    public function correct(Payment $payment, array $data, User $by): Payment
+    {
+        $tenant = Tenant::cached($payment->tenant_id);
+        $tz = $tenant->timezone;
+
+        $payment = DB::transaction(function () use ($payment, $data, $by, $tz) {
+            $invoice = Invoice::whereKey($payment->invoice_id)->lockForUpdate()->firstOrFail();
+            $payment = Payment::whereKey($payment->id)->lockForUpdate()->firstOrFail();
+
+            if ($payment->status !== 'success' || ! in_array($payment->method, PaymentMethod::offline(), true)) {
+                throw ValidationException::withMessages(['payment' => 'Only a cash, UPI, cheque or bank transfer receipt can be corrected.']);
+            }
+            if ($payment->cash_close_id) {
+                $close = CashClose::with('technician:id,name')->find($payment->cash_close_id);
+                $whose = $close ? "{$close->technician?->name}'s cash close of ".CarbonImmutable::parse($close->close_date)->format('j M') : 'a cash close';
+                throw ValidationException::withMessages(['payment' => "This receipt is in {$whose}. Revert that close first, then correct the receipt."]);
+            }
+
+            $method = $data['method'] ?? $payment->method;
+            $amount = (int) ($data['amount'] ?? $payment->amount);
+            $collector = array_key_exists('collected_by', $data) ? $data['collected_by'] : $payment->collected_by;
+            $reference = array_key_exists('reference_no', $data) ? ($data['reference_no'] ?: null) : $payment->reference_no;
+            if ($method === 'cash') {
+                $reference = null; // a cash receipt has no reference
+            }
+
+            $oldLocal = $payment->paid_at->timezone($tz);
+            $paidAt = $payment->paid_at;
+            if (! empty($data['paid_on']) && $data['paid_on'] !== $oldLocal->toDateString()) {
+                // Same time of day on the new date, never in the future.
+                $moved = CarbonImmutable::parse($data['paid_on'].' '.$oldLocal->format('H:i:s'), $tz);
+                $paidAt = $moved->isFuture() ? CarbonImmutable::now() : $moved->utc();
+            }
+            $newLocalDate = CarbonImmutable::parse($paidAt)->timezone($tz)->toDateString();
+
+            $changes = array_filter([
+                'amount' => $amount !== $payment->amount,
+                'method' => $method !== $payment->method,
+                'collected_by' => (int) $collector !== (int) $payment->collected_by,
+                'paid_at' => $newLocalDate !== $oldLocal->toDateString(),
+                'reference_no' => $reference !== $payment->reference_no,
+            ]);
+            if (! $changes) {
+                throw ValidationException::withMessages(['payment' => 'Nothing changed. Change the method, amount, collector, date or reference.']);
+            }
+
+            if (in_array($method, ['cheque', 'bank_transfer'], true) && blank($reference)) {
+                $label = ['cheque' => 'Cheque number', 'bank_transfer' => 'Bank reference / UTR'][$method];
+                throw ValidationException::withMessages(['reference_no' => "$label is required."]);
+            }
+            if ($amount <= 0) {
+                throw ValidationException::withMessages(['amount' => 'Amount must be greater than zero.']);
+            }
+            $others = (int) $invoice->payments()->where('status', 'success')->whereKeyNot($payment->id)->sum('amount');
+            if ($others + $amount > $invoice->total_amount) {
+                throw ValidationException::withMessages([
+                    'amount' => 'The bill would be paid more than its total. At most '.Money::format(max(0, $invoice->total_amount - $others), $this->currency($invoice)).' can be on this receipt.',
+                ]);
+            }
+
+            // Money moved on these days: neither may be a closed office day.
+            if (array_diff(array_keys($changes), ['reference_no'])) {
+                $days = app(OfficeDayCloseService::class);
+                $days->assertOpen($oldLocal->toDateString(), 'paid_on');
+                $days->assertOpen($newLocalDate, 'paid_on');
+            }
+
+            // A technician's receipt joins their next cash close. Dated on a day they already closed, it would be
+            // left out of every close (and block the strict "close the earlier date first" rule).
+            if (isset($changes['collected_by']) || isset($changes['paid_at'])) {
+                $technician = $collector ? User::find($collector) : null;
+                if ($technician?->isTechnician()) {
+                    $closedThrough = CashClose::where('technician_id', $technician->id)->max('close_date');
+                    if ($closedThrough && $newLocalDate <= substr((string) $closedThrough, 0, 10)) {
+                        $through = CarbonImmutable::parse($closedThrough)->format('j M');
+                        $todayClosed = substr((string) $closedThrough, 0, 10) >= CarbonImmutable::now($tz)->toDateString();
+                        throw ValidationException::withMessages(['paid_on' => $todayClosed
+                            ? "{$technician->name}'s cash is closed up to {$through}. Revert that close first, then correct the receipt so it goes into the close again."
+                            : "{$technician->name}'s cash is closed up to {$through}. Pick a later date: the receipt then goes into their next cash close."]);
+                    }
+                }
+            }
+
+            $payment->fill([
+                'amount' => $amount,
+                'method' => $method,
+                'collected_by' => $collector,
+                'paid_at' => $paidAt,
+                'reference_no' => $reference,
+                'corrected_at' => now(),
+                'corrected_by' => $by->id,
+                'correction_note' => mb_substr(trim($data['reason']), 0, 500),
+            ])->save();
+            $invoice->refreshPaymentTotals();
+
+            return $payment;
+        });
+
+        return $payment->fresh(['collector:id,name', 'corrector:id,name']);
     }
 
     /** Start a hosted-checkout payment for the invoice balance (FR-10.4). */
@@ -158,18 +272,23 @@ class PaymentService
 
         $payment->refresh();
         if ($changed) {
-            $this->notifyReceived(Invoice::findOrFail($payment->invoice_id), $payment);
+            $this->notifyReceived(Invoice::findOrFail($payment->invoice_id), [$payment]);
         }
 
         return $payment;
     }
 
-    private function notifyReceived(Invoice $invoice, Payment $payment): void
+    /**
+     * One "payment received" message for one or more receipts taken together (a split payment).
+     *
+     * @param  list<Payment>  $payments
+     */
+    public function notifyReceived(Invoice $invoice, array $payments): void
     {
         $this->notifications->notifyInvoiceCustomer($invoice, 'payment_received', [
-            'amount' => Money::format($payment->amount, $this->currency($invoice)),
+            'amount' => Money::format((int) collect($payments)->sum('amount'), $this->currency($invoice)),
             'invoice_number' => $invoice->invoice_number,
-            'receipt_number' => $payment->receipt_number,
+            'receipt_number' => collect($payments)->pluck('receipt_number')->filter()->implode(', '),
         ]);
     }
 

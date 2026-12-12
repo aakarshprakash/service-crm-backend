@@ -264,6 +264,10 @@ class VisitController extends Controller
             'payment_method' => ['nullable', Rule::in(['cash', 'upi', 'cheque', 'bank_transfer', 'credit', 'online'])],
             'amount_collected' => ['nullable', 'integer', 'min:0', 'max:100000000'],
             'payment_reference' => ['nullable', 'string', 'max:100'],
+            // Split payment: the customer paid part of it another way (₹200 cash + ₹2,300 UPI).
+            'split_method' => ['nullable', 'required_with:split_amount', Rule::in(['cash', 'upi', 'cheque', 'bank_transfer'])],
+            'split_amount' => ['nullable', 'integer', 'min:0', 'max:100000000'],
+            'split_reference' => ['nullable', 'string', 'max:100'],
             'lat' => ['nullable', 'numeric', 'between:-90,90'],
             'lng' => ['nullable', 'numeric', 'between:-180,180'],
         ], [

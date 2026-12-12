@@ -393,13 +393,15 @@ class VisitService
             $spare = array_key_exists('spare_charge', $data) && $data['spare_charge'] !== null ? (int) $data['spare_charge'] : $usageTotal;
             $method = $data['payment_method'] ?? null;
             $collect = (int) ($data['amount_collected'] ?? 0);
+            $splitAmount = (int) ($data['split_amount'] ?? 0);
+            $splitMethod = $splitAmount > 0 ? ($data['split_method'] ?? null) : null;
 
             // Nothing is billed while the office decides. Parts go back first, so stock stays right if it's approved.
             if ($status === 'cancelled') {
                 if ($visit->inventoryUsage()->exists()) {
                     throw ValidationException::withMessages(['status' => 'Remove the parts from this visit before asking to cancel the job.']);
                 }
-                if ($labour + $spare > 0 || $collect > 0) {
+                if ($labour + $spare > 0 || $collect > 0 || $splitAmount > 0) {
                     throw ValidationException::withMessages(['status' => 'A job being cancelled can’t have charges or a payment on this visit.']);
                 }
             }
@@ -409,6 +411,20 @@ class VisitService
             }
             if (in_array($method, ['credit', 'online'], true)) {
                 $collect = 0;
+                if ($splitAmount > 0) {
+                    throw ValidationException::withMessages(['split_amount' => 'A split payment is for money collected now: pick cash, UPI, cheque or bank for the first part.']);
+                }
+            }
+            if ($splitAmount > 0) {
+                if ($collect <= 0) {
+                    throw ValidationException::withMessages(['amount_collected' => 'Enter the amount paid in each method, or take the whole amount in one.']);
+                }
+                if (! in_array($splitMethod, PaymentMethod::offline(), true) || $splitMethod === $method) {
+                    throw ValidationException::withMessages(['split_method' => 'Pick a different method for the second part.']);
+                }
+                if (in_array($splitMethod, ['cheque', 'bank_transfer'], true) && blank($data['split_reference'] ?? null)) {
+                    throw ValidationException::withMessages(['split_reference' => $splitMethod === 'cheque' ? 'Enter the cheque number.' : 'Enter the UTR / reference.']);
+                }
             }
 
             if ($status === 'completed' && Tenant::cached($visit->tenant_id)->setting('jobs.require_signature', false)
@@ -427,8 +443,9 @@ class VisitService
                 'labour_charge' => $labour,
                 'spare_charge' => $spare,
                 'total_charge' => $labour + $spare,
+                // With a split the visit keeps the first method; the receipts say how each part was paid.
                 'payment_method' => $method,
-                'amount_collected' => $collect,
+                'amount_collected' => $collect + $splitAmount,
                 'end_lat' => $data['lat'] ?? null,
                 'end_lng' => $data['lng'] ?? null,
             ])->save();
@@ -461,7 +478,7 @@ class VisitService
                 $invoice = $this->invoices->changeBillType($invoice, (bool) $data['is_gst']);
             }
 
-            $payment = null;
+            $payments = [];
             if ($collect > 0) {
                 if (! $invoice) {
                     throw ValidationException::withMessages(['amount_collected' => 'Nothing to collect: total charge is zero.']);
@@ -469,17 +486,33 @@ class VisitService
                 if (! in_array($method, PaymentMethod::offline(), true)) {
                     throw ValidationException::withMessages(['payment_method' => 'Select cash, UPI, cheque or bank transfer for the amount collected.']);
                 }
+                if ($splitAmount > 0 && $collect + $splitAmount > $invoice->balance_amount) {
+                    throw ValidationException::withMessages([
+                        'amount_collected' => 'Together the parts come to more than the amount due ('.Money::format($invoice->balance_amount, Tenant::cached($visit->tenant_id)->currency ?? 'INR').').',
+                    ]);
+                }
                 // Collections made after the day's cash close roll into the next close.
-                $payment = $this->payments->recordOffline($invoice, $collect, $method, [
-                    'job_visit_id' => $visit->id,
-                    'reference_no' => $data['payment_reference'] ?? null,
-                    'collected_by' => $technician->id,
-                    'remarks' => 'Collected at visit',
-                ]);
+                // A split is two receipts on the same visit, one per method, and one message to the customer.
+                $parts = [[$collect, $method, $data['payment_reference'] ?? null]];
+                if ($splitAmount > 0) {
+                    $parts[] = [$splitAmount, $splitMethod, $data['split_reference'] ?? null];
+                }
+                foreach ($parts as [$amount, $how, $reference]) {
+                    $payments[] = $this->payments->recordOffline($invoice, $amount, $how, [
+                        'job_visit_id' => $visit->id,
+                        'reference_no' => $how === 'cash' ? null : $reference,
+                        'collected_by' => $technician->id,
+                        'remarks' => $splitAmount > 0 ? 'Collected at visit (split payment)' : 'Collected at visit',
+                        'notify' => $splitAmount === 0,
+                    ]);
+                }
                 $invoice->refresh();
+                if ($splitAmount > 0) {
+                    DB::afterCommit(fn () => $this->payments->notifyReceived($invoice->fresh(), $payments));
+                }
             }
 
-            return ['visit' => $visit->fresh(['actionTaken']), 'job' => $job, 'invoice' => $invoice, 'payment' => $payment];
+            return ['visit' => $visit->fresh(['actionTaken']), 'job' => $job, 'invoice' => $invoice, 'payment' => $payments[0] ?? null, 'payments' => $payments];
         });
 
         $this->notifyCompletion($result['job'], $result['invoice'], $data['payment_method'] ?? null);

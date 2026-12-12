@@ -74,6 +74,7 @@ return [
 
     'invoices.view' => [...$staff, 'head_engineer', 'service_tracker', 'technician'],
     'payments.record' => ['admin', 'accountant'], // office collections against an invoice
+    'payments.correct' => ['admin', 'accountant'], // fix a receipt's method, amount, collector or date (not once in a cash close)
     'invoices.change_bill_type' => ['admin', 'accountant'], // GST / non-GST on an existing bill
     'invoices.create_for_job' => ['admin', 'accountant'], // bill a job the technician closed without charges
     'invoices.edit' => ['admin', 'accountant'], // change a bill's date, lines, discount and note, while switched on in Settings

@@ -430,6 +430,7 @@ Route::prefix('v1')->group(function () {
             Route::post('invoices/{id}/remind', [InvoiceController::class, 'sendReminder'])->whereNumber('id');
             Route::get('payments', [InvoiceController::class, 'payments']);
         });
+        Route::patch('payments/{id}', [InvoiceController::class, 'correctPayment'])->whereNumber('id')->middleware(['can:payments.correct', 'throttle:30,1']);
 
         // Accounts – daily cash close (§5.15)
         Route::prefix('accounts')->group(function () {
