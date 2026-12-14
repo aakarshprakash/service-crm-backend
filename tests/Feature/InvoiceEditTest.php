@@ -202,8 +202,10 @@ class InvoiceEditTest extends TestCase
     {
         $yesterday = now($this->tenant->timezone)->subDay()->toDateString();
         $this->actingAsUser($this->admin);
-        $older = $this->postJson('/api/v1/accounts/cash-close', ['technician_id' => $this->tech->id, 'date' => $yesterday, 'amount_confirmed' => 0])->assertCreated()->json('data.id');
-        $later = $this->postJson('/api/v1/accounts/cash-close', ['technician_id' => $this->tech->id, 'date' => $this->today(), 'amount_confirmed' => 0])->assertCreated()->json('data.id');
+        // Money the office gave yesterday: yesterday's handover takes it, today's carries it forward.
+        $this->postJson('/api/v1/accounts/advances', ['technician_id' => $this->tech->id, 'amount' => 5000, 'given_on' => $yesterday, 'method' => 'cash'])->assertCreated();
+        $older = $this->postJson('/api/v1/accounts/cash-close', ['technician_id' => $this->tech->id, 'date' => $yesterday, 'amount_confirmed' => 5000])->assertCreated()->json('data.id');
+        $later = $this->postJson('/api/v1/accounts/cash-close', ['technician_id' => $this->tech->id, 'date' => $this->today(), 'amount_confirmed' => 5000])->assertCreated()->json('data.id');
 
         $this->postJson("/api/v1/accounts/cash-close/{$older}/revert", ['reason' => 'Mistake'])->assertStatus(422)->assertJsonValidationErrors('cash_close');
         $this->postJson("/api/v1/accounts/cash-close/{$later}/revert", ['reason' => 'Mistake'])->assertOk();
@@ -215,10 +217,10 @@ class InvoiceEditTest extends TestCase
             'items' => [['type' => 'service', 'description' => 'Repair', 'quantity' => 1, 'unit_price' => 30000]],
             'is_gst' => false, 'payment_method' => 'cash', 'amount_paid' => 30000, 'for_technician' => true,
         ])->assertCreated();
-        $closeId = $this->postJson('/api/v1/accounts/cash-close', ['technician_id' => $this->tech->id, 'date' => $this->today(), 'amount_confirmed' => 30000])->json('data.id');
-        $this->patchJson("/api/v1/accounts/cash-close/{$closeId}/verify", ['amount_verified' => 30000])->assertOk();
-        $this->postJson("/api/v1/accounts/cash-close/{$closeId}/deposit", ['amount' => 30000, 'deposited_to' => 'office', 'deposit_date' => $this->today()])->assertCreated();
-        $this->postJson('/api/v1/books/day-close', ['date' => $this->today(), 'counted_cash' => 30000, 'opening_cash' => 0])->assertCreated();
+        $closeId = $this->postJson('/api/v1/accounts/cash-close', ['technician_id' => $this->tech->id, 'date' => $this->today(), 'amount_confirmed' => 35000])->json('data.id');
+        $this->patchJson("/api/v1/accounts/cash-close/{$closeId}/verify", ['amount_verified' => 35000])->assertOk();
+        $this->postJson("/api/v1/accounts/cash-close/{$closeId}/deposit", ['amount' => 35000, 'deposited_to' => 'office', 'deposit_date' => $this->today()])->assertCreated();
+        $this->postJson('/api/v1/books/day-close', ['date' => $this->today(), 'counted_cash' => 35000, 'opening_cash' => 0])->assertCreated();
         $this->postJson("/api/v1/accounts/cash-close/{$closeId}/revert", ['reason' => 'Mistake'])->assertStatus(422)->assertJsonValidationErrors('cash_close');
         $this->assertSame(1, $this->inTenant($this->tenant, fn () => CashClose::count()));
     }

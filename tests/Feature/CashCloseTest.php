@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Enums\Role;
+use App\Models\CashClose;
 use App\Models\Expense;
 use App\Models\ExpenseCategory;
 use App\Models\ExpenseClaim;
@@ -103,6 +104,28 @@ class CashCloseTest extends TestCase
         $this->actingAsUser($admin)->postJson('/api/v1/accounts/cash-close', [
             'date' => $this->today(), 'amount_confirmed' => 100000, 'technician_id' => $this->tech->id,
         ])->assertCreated()->assertJsonPath('data.force_closed', true)->assertJsonPath('data.total_cash_collected', 100000);
+    }
+
+    public function test_an_empty_day_is_not_handed_over_but_upi_only_or_carried_cash_is(): void
+    {
+        $day = fn (int $ago) => now($this->tenant->timezone)->subDays($ago);
+        $admin = User::where('tenant_id', $this->tenant->id)->where('role', 'admin')->first();
+        $close = fn (User $by, int $ago, int $amount) => $this->actingAsUser($by)->postJson('/api/v1/accounts/cash-close',
+            ['date' => $day($ago)->toDateString(), 'amount_confirmed' => $amount] + ($by->is($this->tech) ? [] : ['technician_id' => $this->tech->id]));
+
+        // Nothing collected, spent, given or carried: no handover, from the technician or forced by the office.
+        $close($this->tech, 3, 0)->assertStatus(422)->assertJsonValidationErrors('date');
+        $close($admin, 3, 0)->assertStatus(422)->assertJsonValidationErrors('date');
+        $this->assertSame(0, $this->inTenant($this->tenant, fn () => CashClose::count()));
+
+        // Only UPI: nothing to hand over, but the office still checks the receipts.
+        $this->collect(30000, 'upi', 30000, $day(3)->setTime(12, 0)->utc());
+        $close($this->tech, 3, 0)->assertCreated()->assertJsonPath('data.total_digital_collected', 30000);
+
+        // Cash not yet deposited stays in hand: a later day with nothing new still hands it over.
+        $this->collect(50000, 'cash', 50000, $day(2)->setTime(12, 0)->utc());
+        $close($this->tech, 2, 50000)->assertCreated();
+        $close($this->tech, 1, 50000)->assertCreated()->assertJsonPath('data.opening_balance', 50000);
     }
 
     public function test_verify_deposit_and_carry_forward(): void
