@@ -273,7 +273,35 @@ class VisitService
     public function uploadImage(JobVisit $visit, string $type, UploadedFile $file, User $user): JobImage
     {
         $this->ensureOpen($visit);
-        $dir = "tenants/{$visit->tenant_id}/jobs/{$visit->job_id}";
+
+        return $this->storeImage($visit->tenant_id, $visit->job_id, $visit->id, $type, $file, $user);
+    }
+
+    /**
+     * A photo added from the office after the visit (the technician forgot, or the customer found the document
+     * later). It goes on the job's last visit, so it shows wherever that visit's photos do; a job not visited yet
+     * keeps it on the job itself. Any status: a completed job is the usual case.
+     */
+    public function addOfficeImage(ServiceJob $job, string $type, UploadedFile $file, User $user): JobImage
+    {
+        $visitId = JobVisit::where('job_id', $job->id)->latest('id')->value('id');
+
+        return $this->storeImage($job->tenant_id, $job->id, $visitId, $type, $file, $user);
+    }
+
+    /** Removing a photo from the office: never a signature, which is the customer's sign-off. */
+    public function removeOfficeImage(JobImage $image): void
+    {
+        if ($image->type === 'signature') {
+            throw ValidationException::withMessages(['image' => 'The customer’s signature can’t be removed.']);
+        }
+        Storage::disk('private')->delete($image->file_path);
+        $image->delete();
+    }
+
+    private function storeImage(int $tenantId, int $jobId, ?int $visitId, string $type, UploadedFile $file, User $user): JobImage
+    {
+        $dir = "tenants/{$tenantId}/jobs/{$jobId}";
         $optimized = ImageOptimizer::shrink($file->getRealPath());
         if ($optimized) {
             [$bytes, $ext] = $optimized;
@@ -286,8 +314,8 @@ class VisitService
         }
 
         return JobImage::create([
-            'job_id' => $visit->job_id,
-            'job_visit_id' => $visit->id,
+            'job_id' => $jobId,
+            'job_visit_id' => $visitId,
             'type' => $type,
             'file_path' => $path,
             'original_name' => mb_substr($file->getClientOriginalName(), 0, 200),

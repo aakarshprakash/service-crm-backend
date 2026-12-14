@@ -234,6 +234,27 @@ class TechnicianAppFlowTest extends TestCase
         $this->forgetGuards()->actingAsUser($other)->postJson("/api/v1/jobs/{$job->id}/notes", ['note' => 'Not mine'])->assertNotFound();
     }
 
+    public function test_the_technicians_timeline_shows_their_own_entries_and_the_offices_notes_only(): void
+    {
+        [$job] = $this->jobWithProduct();
+        $other = $this->makeUser($this->ctx['tenant'], Role::Technician);
+        $this->forgetGuards()->actingAsUser($this->ctx['admin']);
+        $this->patchJson("/api/v1/jobs/{$job->id}/assign", ['technician_id' => $other->id])->assertOk();
+        $this->forgetGuards()->actingAsUser($other)->postJson("/api/v1/jobs/{$job->id}/notes", ['note' => 'Other tech was here'])->assertCreated();
+        $this->forgetGuards()->actingAsUser($this->ctx['admin']);
+        $this->patchJson("/api/v1/jobs/{$job->id}/assign", ['technician_id' => $this->tech->id])->assertOk();
+        $this->postJson("/api/v1/jobs/{$job->id}/notes", ['note' => 'Customer is home after 5 pm'])->assertCreated();
+        $this->forgetGuards()->actingAsUser($this->tech)->postJson("/api/v1/jobs/{$job->id}/notes", ['note' => 'Called, no answer'])->assertCreated();
+
+        $remarks = array_column($this->getJson("/api/v1/jobs/{$job->id}")->assertOk()->json('data.status_history'), 'remarks');
+        $this->assertSame(['Customer is home after 5 pm', 'Called, no answer'], $remarks);
+
+        // The office still sees everything.
+        $all = array_column($this->forgetGuards()->actingAsUser($this->ctx['admin'])->getJson("/api/v1/jobs/{$job->id}")->json('data.status_history'), 'remarks');
+        $this->assertContains('Other tech was here', $all);
+        $this->assertGreaterThan(4, count($all));
+    }
+
     public function test_customer_location_can_be_saved_from_the_job_without_a_visit(): void
     {
         [$job] = $this->jobWithProduct();

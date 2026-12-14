@@ -165,6 +165,44 @@ class FieldFeaturesTest extends TestCase
         $edit([])->assertStatus(422)->assertJsonValidationErrors('claim');
     }
 
+    public function test_the_technician_edits_or_withdraws_their_own_claim_until_it_is_decided_or_closed(): void
+    {
+        ['tenant' => $tenant, 'tech' => $tech, 'admin' => $admin, 'job' => $job, 'category' => $category] = $this->setUpField();
+        $today = now($tenant->timezone)->toDateString();
+        $this->actingAsUser($tech);
+        $claim = ['expense_category_id' => $category->id, 'amount' => 30000, 'claim_date' => $today];
+        $claimId = $this->postJson('/api/v1/my/expenses', $claim)->json('data.id');
+
+        $this->patchJson("/api/v1/my/expenses/{$claimId}", ['amount' => 45000, 'job_id' => $job->id, 'description' => 'Parking too'] + $claim)->assertOk()
+            ->assertJsonPath('data.amount', 45000)->assertJsonPath('data.job.id', $job->id)->assertJsonPath('data.description', 'Parking too');
+        $this->getJson('/api/v1/my/expenses')->assertJsonPath('meta.pending_amount', 45000);
+        $this->assertTrue($this->inTenant($tenant, fn () => \App\Models\AuditLog::where('action', 'expense_claim.edited_by_claimant')->where('model_id', $claimId)->exists()));
+        $this->patchJson("/api/v1/my/expenses/{$claimId}", ['amount' => 0] + $claim)->assertStatus(422)->assertJsonValidationErrors('amount');
+
+        // Someone else's claim isn't theirs to change, nor is a job that isn't theirs.
+        $other = $this->makeUser($tenant, Role::Technician);
+        $this->forgetGuards()->actingAsUser($other)->patchJson("/api/v1/my/expenses/{$claimId}", $claim)->assertNotFound();
+        $otherJob = $this->makeJob($tenant, $this->makeCustomer($tenant), $other);
+        $this->forgetGuards()->actingAsUser($tech)->patchJson("/api/v1/my/expenses/{$claimId}", ['job_id' => $otherJob->id] + $claim)->assertStatus(422)->assertJsonValidationErrors('job_id');
+
+        // Once decided it can't change.
+        $this->forgetGuards()->actingAsUser($admin)->postJson("/api/v1/expense-claims/{$claimId}/approve")->assertOk();
+        $this->forgetGuards()->actingAsUser($tech)->patchJson("/api/v1/my/expenses/{$claimId}", $claim)->assertStatus(422)->assertJsonValidationErrors('claim');
+        $this->deleteJson("/api/v1/my/expenses/{$claimId}")->assertStatus(422);
+
+        // A pending one in a submitted cash close is the office's to correct.
+        $this->collectCash($tenant, $tech, $job, 100000);
+        $this->punchIn($tech);
+        $this->forgetGuards()->actingAsUser($tech);
+        $inClose = $this->postJson('/api/v1/my/expenses', $claim)->json('data.id');
+        $this->postJson('/api/v1/accounts/cash-close', ['date' => $today, 'amount_confirmed' => 25000])->assertCreated();
+        $this->patchJson("/api/v1/my/expenses/{$inClose}", ['amount' => 1000] + $claim)->assertStatus(422)->assertJsonValidationErrors('claim');
+
+        // A pending one outside a close can be withdrawn.
+        $loose = $this->postJson('/api/v1/my/expenses', ['claim_date' => now($tenant->timezone)->toDateString()] + $claim)->json('data.id');
+        $this->deleteJson("/api/v1/my/expenses/{$loose}")->assertOk();
+    }
+
     public function test_rejecting_a_claim_in_a_submitted_close_puts_the_cash_back(): void
     {
         ['tenant' => $tenant, 'tech' => $tech, 'admin' => $admin, 'job' => $job, 'category' => $category] = $this->setUpField();

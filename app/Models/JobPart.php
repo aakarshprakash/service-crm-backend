@@ -12,18 +12,27 @@ class JobPart extends Model
 {
     use Auditable, BelongsToTenant;
 
-    public const STATUSES = ['to_order', 'ordered', 'partly_received', 'received'];
+    public const STATUSES = ['to_order', 'ordered', 'reordered', 'partly_received', 'received', 'returned', 'cancelled'];
 
     public const ARRIVED = ['partly_received', 'received'];
 
+    /** Ordered (again) and not here yet. */
+    public const ON_ORDER = ['ordered', 'reordered'];
+
+    /** No longer coming: the job doesn't wait for these, and they don't count in the job list's part badge. */
+    public const CLOSED = ['returned', 'cancelled'];
+
+    public const COVERAGES = ['warranty', 'non_warranty'];
+
     protected $fillable = [
-        'job_id', 'part_name', 'status', 'quantity_needed', 'quantity_ordered', 'quantity_received',
+        'job_id', 'part_name', 'status', 'coverage', 'quantity_needed', 'quantity_ordered', 'quantity_received', 'cost',
         'ordered_on', 'expected_on', 'received_on', 'supplier', 'reference', 'created_by',
     ];
 
     protected function casts(): array
     {
         return [
+            'cost' => 'integer',
             'quantity_needed' => 'float',
             'quantity_ordered' => 'float',
             'quantity_received' => 'float',

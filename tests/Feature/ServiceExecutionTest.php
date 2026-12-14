@@ -164,7 +164,7 @@ class ServiceExecutionTest extends TestCase
         $this->postJson("/api/v1/jobs/{$done->id}/cancel", ['reason' => 'x'])->assertStatus(422);
     }
 
-    public function test_rescheduling_an_open_job_to_a_later_day_makes_it_pending(): void
+    public function test_rescheduling_an_open_job_to_a_later_day_keeps_it_open(): void
     {
         ['tenant' => $tenant] = $this->makeTenant();
         $tenant->update(['timezone' => 'Asia/Kolkata']);
@@ -176,7 +176,7 @@ class ServiceExecutionTest extends TestCase
         $firstDate = $this->makeJob($tenant, $this->makeCustomer($tenant));
         $this->actingAsUser($coordinator);
 
-        $this->patchJson("/api/v1/jobs/{$moved->id}/reschedule", ['scheduled_at' => '2026-10-16T11:00:00+05:30'])->assertOk()->assertJsonPath('data.status', 'pending');
+        $this->patchJson("/api/v1/jobs/{$moved->id}/reschedule", ['scheduled_at' => '2026-10-16T11:00:00+05:30'])->assertOk()->assertJsonPath('data.status', 'open');
         $this->patchJson("/api/v1/jobs/{$laterToday->id}/reschedule", ['scheduled_at' => '2026-10-15T18:00:00+05:30'])->assertOk()->assertJsonPath('data.status', 'open');
         $this->patchJson("/api/v1/jobs/{$firstDate->id}/reschedule", ['scheduled_at' => '2026-10-16T11:00:00+05:30'])->assertOk()->assertJsonPath('data.status', 'open');
 

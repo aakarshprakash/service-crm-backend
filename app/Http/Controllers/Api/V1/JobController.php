@@ -3,8 +3,10 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Enums\JobStatus;
+use App\Enums\Role;
 use App\Http\Controllers\Controller;
 use App\Models\CustomerProduct;
+use App\Models\JobPart;
 use App\Models\JobVisit;
 use App\Models\ServiceJob;
 use App\Models\User;
@@ -34,11 +36,11 @@ class JobController extends Controller
     {
         $query = $this->filtered($request)
             ->withExists('visits')
-            // For the list's part badge on part pending jobs.
-            ->withCount(['parts', 'parts as parts_to_order_count' => fn ($q) => $q->where('status', 'to_order'),
-                'parts as parts_waiting_count' => fn ($q) => $q->where('status', '!=', 'received')])
+            // For the list's part badge on part pending jobs. Returned and cancelled parts aren't coming, so they don't count.
+            ->withCount(['parts' => fn ($q) => $q->whereNotIn('status', JobPart::CLOSED), 'parts as parts_to_order_count' => fn ($q) => $q->where('status', 'to_order'),
+                'parts as parts_waiting_count' => fn ($q) => $q->whereNotIn('status', ['received', ...JobPart::CLOSED])])
             ->with([
-                'customer:id,name,phone,address,city,pincode,lat,lng', 'technician:id,name', 'branch:id,name', 'serviceLocation:id,name',
+                'customer:id,name,phone,alt_phone,address,city,pincode,lat,lng', 'technician:id,name', 'branch:id,name', 'serviceLocation:id,name',
                 'complaintType:id,name', 'customerProduct:id,product_id,model_no,brand_id,category_id,serial_no,purchase_date,warranty_type,warranty_expiry', 'customerProduct.product:id,model_name,brand_id',
                 'customerProduct.product.brand:id,name', 'customerProduct.brand:id,name', 'customerProduct.category:id,name',
                 'review', // a portal rating counts as the customer's feedback in the list's badge
@@ -47,6 +49,8 @@ class JobController extends Controller
         $sort = $request->string('sort')->toString();
         match ($sort) {
             'scheduled' => $query->orderByRaw('scheduled_at IS NULL')->orderBy('scheduled_at'),
+            // The technician's "All" list: jobs still to work on first (by visit date), completed and cancelled after.
+            'work' => $query->orderByRaw("status IN ('completed', 'cancelled')")->orderByRaw('scheduled_at IS NULL')->orderBy('scheduled_at')->latest('id'),
             'oldest' => $query->oldest('id'),
             'priority' => $query->orderByRaw("FIELD(priority, 'high', 'medium', 'low')")->latest('id'),
             default => $query->latest('id'),
@@ -178,7 +182,12 @@ class JobController extends Controller
     /** FR-5.3 full job context. */
     public function show(Request $request, int $id): JsonResponse
     {
+        $user = $request->user();
         $job = ServiceJob::with([
+            // A technician's timeline holds what they did, plus the notes the office wrote for them. The office's own
+            // activity (assigning, edits, parts, photos…) and other technicians' entries stay with the office.
+            'statusHistory' => fn ($q) => $q->when($user->isTechnician(), fn ($q) => $q->where(fn ($w) => $w->where('changed_by', $user->id)
+                ->orWhere(fn ($n) => $n->where('status', 'note')->whereHas('user', fn ($u) => $u->where('role', '!=', Role::Technician->value))))),
             'customer', 'branch:id,name', 'serviceLocation:id,name', 'complaintType:id,name', 'complaintSummary:id,name',
             'customerProduct.product.brand:id,name', 'customerProduct.product.category:id,name', 'customerProduct.dealer:id,name', 'customerProduct.brand:id,name', 'customerProduct.category:id,name',
             'technician:id,name,phone', 'creator:id,name', 'cancelRequester:id,name', 'feedbackTaker:id,name',
@@ -455,6 +464,59 @@ class JobController extends Controller
         $name = 'Photos-'.preg_replace('/[^A-Za-z0-9_-]+/', '-', $job->crm_call_id).'.zip';
 
         return response()->download($path, $name, ['Content-Type' => 'application/zip'])->deleteFileAfterSend(true);
+    }
+
+    /**
+     * The office adds a photo to the job: the technician forgot it, or the customer had the document only later.
+     * Allowed in any status, completed included. The job's activity records who added it.
+     */
+    public function addPhoto(Request $request, int $id): JsonResponse
+    {
+        $job = ServiceJob::findOrFail($id);
+        $tenant = app(TenantContext::class)->tenant();
+        $data = $request->validate([
+            'type' => ['required', Rule::in($tenant->acceptedPhotoTypes())],
+            'image' => ['required', 'file', 'image', 'mimes:jpg,jpeg,png,webp', 'max:25600', 'dimensions:max_width=12000,max_height=12000'],
+        ], [
+            'type.in' => 'Pick the photo section.',
+            'image.max' => 'The photo is too large (over 25 MB).',
+            'image.mimes' => 'Add a JPG, PNG or WebP photo.',
+            'image.image' => 'Add a JPG, PNG or WebP photo.',
+        ]);
+        if ($job->images()->where('type', '!=', 'signature')->count() >= self::MAX_JOB_PHOTOS) {
+            throw ValidationException::withMessages(['image' => 'This job already has '.self::MAX_JOB_PHOTOS.' photos. Remove one first.']);
+        }
+        $image = DB::transaction(function () use ($job, $data, $request) {
+            $image = app(\App\Services\VisitService::class)->addOfficeImage($job, $data['type'], $data['image'], $request->user());
+            $this->jobs->history($job, $job->status, $request->user()->id, 'Photo added from the office: '.$this->photoLabel($data['type']));
+
+            return $image;
+        });
+
+        return $this->created($image, 'Photo added.');
+    }
+
+    public function removePhoto(Request $request, int $id, int $imageId): JsonResponse
+    {
+        $job = ServiceJob::findOrFail($id);
+        $image = $job->images()->findOrFail($imageId);
+        DB::transaction(function () use ($job, $image, $request) {
+            app(\App\Services\VisitService::class)->removeOfficeImage($image);
+            $this->jobs->history($job, $job->status, $request->user()->id, 'Photo removed from the office: '.$this->photoLabel($image->type));
+        });
+
+        return $this->ok(null, 'Photo removed.');
+    }
+
+    /** Enough for every visit of a long job, small enough that the ZIP download stays quick. */
+    private const MAX_JOB_PHOTOS = 60;
+
+    private function photoLabel(string $type): string
+    {
+        $tenant = app(TenantContext::class)->tenant();
+        $labels = array_column($tenant->photoTypes(), 'label', 'key') + $tenant->setting('photo_labels', []);
+
+        return (string) ($labels[$type] ?? ucfirst(str_replace('_', ' ', $type)));
     }
 
     /** FR-5.6 reminder / 2nd service call. */

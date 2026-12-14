@@ -107,6 +107,32 @@ class ExpenseClaimService
         return $claim;
     }
 
+    /**
+     * The claimant's own correction before the office decides. A claim already in a submitted cash close is the
+     * office's to change (it moves that close's cash), so it is refused here, like withdrawing it.
+     */
+    public function editMine(ExpenseClaim $claim, array $data): ExpenseClaim
+    {
+        return DB::transaction(function () use ($claim, $data) {
+            $claim = ExpenseClaim::whereKey($claim->id)->lockForUpdate()->firstOrFail();
+            $this->ensurePending($claim);
+            if ($claim->cash_close_id) {
+                throw ValidationException::withMessages(['claim' => 'This expense is part of a submitted cash close. Ask the office to correct it.']);
+            }
+            $before = $this->snapshot($claim);
+            $claim->update([
+                'expense_category_id' => $data['expense_category_id'],
+                'claim_date' => $data['claim_date'],
+                'amount' => (int) $data['amount'],
+                'job_id' => $data['job_id'] ?? null,
+                'description' => $data['description'] ?? null,
+            ]);
+            Audit::log('expense_claim.edited_by_claimant', $claim, ['before' => $before, 'after' => $this->snapshot($claim)]);
+
+            return $claim;
+        });
+    }
+
     private function snapshot(ExpenseClaim $claim): array
     {
         return ['claim_date' => $claim->claim_date->toDateString()]

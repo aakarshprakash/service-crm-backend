@@ -210,6 +210,36 @@ class FeedbackWarrantyPhotosTest extends TestCase
         $this->forgetGuards()->actingAsUser($this->admin)->get("/api/v1/jobs/{$job->id}/photos.zip")->assertOk();
     }
 
+    public function test_the_office_adds_and_removes_photos_on_a_completed_job(): void
+    {
+        Storage::fake('private');
+        $job = $this->makeJob($this->tenant, $this->makeCustomer($this->tenant), $this->tech);
+        $this->actingAsUser($this->tech);
+        $visit = $this->postJson("/api/v1/jobs/{$job->id}/visits/start", ['service_type' => 'office'])->assertCreated()->json('data.id');
+        $techPhoto = $this->postJson("/api/v1/visits/{$visit}/images", ['type' => 'bill', 'image' => UploadedFile::fake()->image('bill.jpg', 400, 300)])->assertCreated()->json('data.id');
+        $this->inTenant($this->tenant, fn () => ServiceJob::whereKey($job->id)->update(['status' => 'completed', 'completed_at' => now()]));
+
+        // A technician can't use the office's route.
+        $this->postJson("/api/v1/jobs/{$job->id}/photos", ['type' => 'serial', 'image' => UploadedFile::fake()->image('s.jpg', 400, 300)])->assertForbidden();
+
+        $this->forgetGuards()->actingAsUser($this->admin);
+        $added = $this->postJson("/api/v1/jobs/{$job->id}/photos", ['type' => 'serial', 'image' => UploadedFile::fake()->image('serial.jpg', 400, 300)])
+            ->assertCreated()->assertJsonPath('data.job_visit_id', $visit)->json('data.id');
+        $this->postJson("/api/v1/jobs/{$job->id}/photos", ['type' => 'nope', 'image' => UploadedFile::fake()->image('x.jpg', 400, 300)])->assertUnprocessable();
+
+        // The office can remove the technician's photo too; the job stays completed and its activity says what happened.
+        $this->deleteJson("/api/v1/jobs/{$job->id}/photos/{$techPhoto}")->assertOk();
+        $this->getJson("/api/v1/jobs/{$job->id}")->assertOk()->assertJsonPath('data.status', 'completed')
+            ->assertJsonCount(1, 'data.images')->assertJsonPath('data.images.0.id', $added);
+        $this->assertDatabaseHas('job_status_history', ['job_id' => $job->id, 'remarks' => 'Photo added from the office: Serial number']);
+        $this->assertDatabaseHas('job_status_history', ['job_id' => $job->id, 'remarks' => 'Photo removed from the office: Bill']);
+
+        // A job not visited yet keeps the photo on the job itself.
+        $fresh = $this->makeJob($this->tenant, $this->makeCustomer($this->tenant));
+        $this->postJson("/api/v1/jobs/{$fresh->id}/photos", ['type' => 'bill', 'image' => UploadedFile::fake()->image('b.jpg', 400, 300)])
+            ->assertCreated()->assertJsonPath('data.job_visit_id', null);
+    }
+
     public function test_leave_in_the_technician_app_is_off_until_the_company_turns_it_on(): void
     {
         $this->actingAsUser($this->tech)->getJson('/api/v1/master/lookups')->assertOk()->assertJsonPath('data.tech_app.show_leave', false);
