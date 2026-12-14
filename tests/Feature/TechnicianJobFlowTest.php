@@ -134,4 +134,17 @@ class TechnicianJobFlowTest extends TestCase
         $tenant->update(['settings' => array_replace_recursive($tenant->mergedSettings(), ['attendance' => ['geofence_technicians' => true]])]);
         $this->getJson('/api/v1/dashboard/technician')->assertJsonPath('data.attendance.geofence', 'enforce');
     }
+
+    public function test_the_technicians_all_list_puts_jobs_still_to_do_first(): void
+    {
+        ['tenant' => $tenant] = $this->makeTenant();
+        $tech = $this->makeUser($tenant, Role::Technician);
+        $done = $this->makeJob($tenant, $this->makeCustomer($tenant), $tech, ['status' => 'completed', 'completed_at' => now(), 'scheduled_at' => now()->subDays(3)]);
+        $later = $this->makeJob($tenant, $this->makeCustomer($tenant), $tech, ['scheduled_at' => now()->addDay()]);
+        $pending = $this->makeJob($tenant, $this->makeCustomer($tenant), $tech, ['status' => 'pending', 'scheduled_at' => now()->subDay()]);
+        $undated = $this->makeJob($tenant, $this->makeCustomer($tenant), $tech);
+
+        $ids = array_column($this->actingAsUser($tech)->getJson('/api/v1/jobs?sort=work')->assertOk()->json('data'), 'id');
+        $this->assertSame([$pending->id, $later->id, $undated->id, $done->id], $ids);
+    }
 }

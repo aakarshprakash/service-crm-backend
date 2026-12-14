@@ -160,17 +160,19 @@ class ServiceJob extends Model
     /**
      * Part pending jobs by where their parts are: not_ordered (none added, or one still to order),
      * ordered (all ordered, some still to come) or arrived (every part in). An unknown state filters nothing.
+     * Returned and cancelled parts aren't coming, so they don't count: a job whose only part was cancelled is "not ordered".
      */
     public function scopePartOrder(Builder $query, string $state): Builder
     {
-        $notArrived = fn ($p) => $p->where('status', '!=', 'received');
+        $live = fn ($p) => $p->whereNotIn('status', JobPart::CLOSED);
+        $notArrived = fn ($p) => $p->whereNotIn('status', ['received', ...JobPart::CLOSED]);
 
         return match ($state) {
             'not_ordered' => $query->where('status', 'part_pending')
-                ->where(fn ($q) => $q->doesntHave('parts')->orWhereHas('parts', fn ($p) => $p->where('status', 'to_order'))),
+                ->where(fn ($q) => $q->whereDoesntHave('parts', $live)->orWhereHas('parts', fn ($p) => $p->where('status', 'to_order'))),
             'ordered' => $query->where('status', 'part_pending')
                 ->whereDoesntHave('parts', fn ($p) => $p->where('status', 'to_order'))->whereHas('parts', $notArrived),
-            'arrived' => $query->where('status', 'part_pending')->has('parts')->whereDoesntHave('parts', $notArrived),
+            'arrived' => $query->where('status', 'part_pending')->whereHas('parts', $live)->whereDoesntHave('parts', $notArrived),
             default => $query,
         };
     }

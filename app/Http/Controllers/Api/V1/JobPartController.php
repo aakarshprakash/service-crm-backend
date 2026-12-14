@@ -46,9 +46,12 @@ class JobPartController extends Controller
             'part_name' => ['required', 'string', 'max:150'],
             // Left out, it is worked out from the quantities.
             'status' => ['nullable', Rule::in(JobPart::STATUSES)],
+            'coverage' => ['nullable', Rule::in(JobPart::COVERAGES)],
             'quantity_needed' => $qty,
             'quantity_ordered' => $qty,
             'quantity_received' => $qty,
+            // What the order cost, in paise.
+            'cost' => ['nullable', 'integer', 'min:0', 'max:100000000000'],
             'ordered_on' => ['nullable', 'date'],
             'expected_on' => ['nullable', 'date'],
             'received_on' => ['nullable', 'date', 'before_or_equal:today'],
@@ -57,6 +60,7 @@ class JobPartController extends Controller
         ], ['part_name.required' => 'Write which part is needed.']);
         $data['part_name'] = trim($data['part_name']);
 
+        // Coverage and cost are left as they are when not sent: older Servon Manager apps don't have those fields.
         return $data + array_fill_keys(['status', 'quantity_needed', 'quantity_ordered', 'quantity_received', 'ordered_on', 'expected_on', 'received_on', 'supplier', 'reference'], null);
     }
 }

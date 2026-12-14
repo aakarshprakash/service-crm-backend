@@ -212,6 +212,8 @@ Route::prefix('v1')->group(function () {
             Route::post('jobs/{id}/follow-up', [JobController::class, 'followUp'])->whereNumber('id');
             Route::post('jobs/{id}/location', [JobLocationController::class, 'set'])->whereNumber('id')->middleware('throttle:30,1');
             Route::post('jobs/{id}/location-request', [JobLocationController::class, 'requestLink'])->whereNumber('id');
+            Route::post('jobs/{id}/photos', [JobController::class, 'addPhoto'])->whereNumber('id')->middleware('throttle:uploads');
+            Route::delete('jobs/{id}/photos/{imageId}', [JobController::class, 'removePhoto'])->whereNumber(['id', 'imageId']);
         });
 
         // Service execution (§5.6) – technician only
@@ -342,6 +344,7 @@ Route::prefix('v1')->group(function () {
             // Field expense claims.
             Route::get('expenses', [ExpenseClaimController::class, 'mine']);
             Route::post('expenses', [ExpenseClaimController::class, 'store']);
+            Route::patch('expenses/{id}', [ExpenseClaimController::class, 'updateMine'])->whereNumber('id');
             Route::post('expenses/{id}/receipt', [ExpenseClaimController::class, 'receipt'])->whereNumber('id')->middleware('throttle:uploads');
             Route::delete('expenses/{id}', [ExpenseClaimController::class, 'destroy'])->whereNumber('id');
         });

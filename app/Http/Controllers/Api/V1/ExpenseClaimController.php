@@ -80,6 +80,36 @@ class ExpenseClaimController extends Controller
         return $this->ok($this->claims->attachReceipt($claim, $data['receipt']), 'Receipt attached.');
     }
 
+    /**
+     * The claimant corrects their own claim while it waits for approval: what for, amount, date, job or note.
+     * Not once it is in a submitted cash close (the office corrects it then), nor after the decision.
+     */
+    public function updateMine(Request $request, int $id): JsonResponse
+    {
+        $tenant = app(TenantContext::class)->tenant();
+        $user = $request->user();
+        $claim = ExpenseClaim::where('user_id', $user->id)->findOrFail($id);
+        $data = $request->validate([
+            'expense_category_id' => ['required', 'integer', Rule::exists('expense_categories', 'id')->where('tenant_id', $tenant->id)->where('is_active', true)],
+            'amount' => ['required', 'integer', 'min:100', 'max:10000000'],
+            'claim_date' => ['required', 'date_format:Y-m-d', 'before_or_equal:'.now($tenant->timezone)->toDateString(), 'after_or_equal:'.now($tenant->timezone)->subDays(60)->toDateString()],
+            'job_id' => ['nullable', 'integer'],
+            'description' => ['nullable', 'string', 'max:500'],
+        ], [
+            'amount.min' => 'Enter an amount of at least 1.',
+            'claim_date.after_or_equal' => 'Expenses older than 60 days can\'t be claimed here. Contact the office.',
+        ]);
+        if (! empty($data['job_id']) && $data['job_id'] !== $claim->job_id) {
+            $job = ServiceJob::find($data['job_id']);
+            if (! $job || ($user->role === Role::Technician && $job->assigned_technician_id !== $user->id)) {
+                throw ValidationException::withMessages(['job_id' => 'Select one of your jobs.']);
+            }
+        }
+        $claim = $this->claims->editMine($claim, $data);
+
+        return $this->ok($claim->load(['category:id,name', 'job:id,crm_call_id']), 'Expense updated.');
+    }
+
     public function destroy(Request $request, int $id): JsonResponse
     {
         $this->claims->withdraw(ExpenseClaim::where('user_id', $request->user()->id)->findOrFail($id));

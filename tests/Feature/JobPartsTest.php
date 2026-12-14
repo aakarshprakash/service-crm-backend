@@ -151,4 +151,40 @@ class JobPartsTest extends TestCase
         $this->postJson("/api/v1/jobs/{$this->job->id}/cancel", ['reason' => 'Customer declined'])->assertOk();
         $this->postJson("/api/v1/jobs/{$this->job->id}/parts", ['part_name' => 'PCB'])->assertStatus(422);
     }
+
+    public function test_warranty_cost_and_the_reordered_returned_cancelled_statuses(): void
+    {
+        $this->actingAsUser($this->admin)->postJson("/api/v1/jobs/{$this->job->id}/part-pending", ['note' => 'PCB'])->assertOk();
+        $this->postJson("/api/v1/jobs/{$this->job->id}/parts", ['part_name' => 'PCB', 'coverage' => 'maybe'])->assertStatus(422)->assertJsonValidationErrors('coverage');
+        $this->postJson("/api/v1/jobs/{$this->job->id}/parts", ['part_name' => 'PCB', 'cost' => -1])->assertStatus(422)->assertJsonValidationErrors('cost');
+
+        $id = $this->postJson("/api/v1/jobs/{$this->job->id}/parts", ['part_name' => 'PCB', 'status' => 'ordered', 'coverage' => 'non_warranty', 'cost' => 245000])
+            ->assertCreated()->assertJsonPath('data.coverage', 'non_warranty')->assertJsonPath('data.cost', 245000)->json('data.id');
+
+        // An older app that doesn't send coverage or cost leaves them as they are.
+        $this->patchJson("/api/v1/jobs/{$this->job->id}/parts/{$id}", ['part_name' => 'PCB', 'status' => 'returned'])->assertOk()
+            ->assertJsonPath('data.coverage', 'non_warranty')->assertJsonPath('data.cost', 245000);
+
+        // Returned: not coming, so the list counts nothing and the job shows as "not ordered" again.
+        $row = collect($this->getJson('/api/v1/jobs')->json('data'))->firstWhere('id', $this->job->id);
+        $this->assertSame([0, 0, 0], [$row['parts_count'], $row['parts_to_order_count'], $row['parts_waiting_count']]);
+        $this->assertContains($this->job->id, array_column($this->getJson('/api/v1/jobs?part_order=not_ordered')->json('data'), 'id'));
+
+        // Re-ordered: waiting again, and the technician is told.
+        $this->patchJson("/api/v1/jobs/{$this->job->id}/parts/{$id}", ['part_name' => 'PCB', 'status' => 'reordered', 'coverage' => 'warranty', 'cost' => null])->assertOk()
+            ->assertJsonPath('data.coverage', 'warranty')->assertJsonPath('data.cost', null);
+        $this->assertSame('Part re-ordered', $this->sent('part_ordered', $this->tech)?->title);
+        $this->assertContains($this->job->id, array_column($this->getJson('/api/v1/jobs?part_order=ordered')->json('data'), 'id'));
+
+        // A second part cancelled doesn't hold up "all parts arrived" once the first one is in.
+        $other = $this->postJson("/api/v1/jobs/{$this->job->id}/parts", ['part_name' => 'Sensor'])->json('data.id');
+        $this->patchJson("/api/v1/jobs/{$this->job->id}/parts/{$other}", ['part_name' => 'Sensor', 'status' => 'cancelled'])->assertOk();
+        $this->patchJson("/api/v1/jobs/{$this->job->id}/parts/{$id}", ['part_name' => 'PCB', 'status' => 'received'])->assertOk();
+        $this->assertSame('All parts arrived', $this->sent('part_arrived', $this->tech)?->title);
+        $this->assertContains($this->job->id, array_column($this->getJson('/api/v1/jobs?part_order=arrived')->json('data'), 'id'));
+
+        $remarks = array_column($this->getJson("/api/v1/jobs/{$this->job->id}")->json('data.status_history'), 'remarks');
+        $this->assertContains('Part returned: PCB', $remarks);
+        $this->assertContains('Part order cancelled: Sensor', $remarks);
+    }
 }

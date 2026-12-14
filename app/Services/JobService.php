@@ -134,12 +134,9 @@ class JobService
     public function reschedule(ServiceJob $job, string $scheduledAt, ?string $reason, User $by): ServiceJob
     {
         $this->ensureNotFinal($job);
-        // An open visit moved to a later day becomes Pending (the client's rule). Setting the first date doesn't count.
-        // Set directly, not via transition(): that would send the office a "visit closed" notice.
-        $tz = Tenant::cached($job->tenant_id)->timezone;
-        $toLaterDay = $job->status === JobStatus::Open && $job->scheduled_at
-            && \Illuminate\Support\Carbon::parse($scheduledAt)->timezone($tz)->startOfDay()->gt(now($tz)->startOfDay());
-        $job->update(['scheduled_at' => $scheduledAt] + ($toLaterDay ? ['status' => JobStatus::Pending] : []));
+        // Only the visit date moves. An Open job stays Open when it is rescheduled: no visit happened, so nothing
+        // is pending yet. (A job already Pending stays Pending.)
+        $job->update(['scheduled_at' => $scheduledAt]);
         $this->history($job, $job->status, $by->id, 'Rescheduled'.($reason ? ": $reason" : ''));
 
         if ($job->assigned_technician_id && $tech = User::inTenant()->find($job->assigned_technician_id)) {

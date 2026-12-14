@@ -60,17 +60,27 @@ class JobPartService
         }
 
         $events = [];
+        $expected = $part->expected_on ? ', expected '.$part->expected_on->format('d M') : '';
         if ($part->status === 'ordered' && $before === 'to_order') {
-            $events[] = ['part_ordered', 'Part ordered', 'Ordered: '.$this->describe($part, 'quantity_ordered')
-                .($part->expected_on ? ', expected '.$part->expected_on->format('d M') : '')];
+            $events[] = ['part_ordered', 'Part ordered', 'Ordered: '.$this->describe($part, 'quantity_ordered').$expected];
         }
+        // Ordered again, e.g. after a wrong or faulty part went back.
+        if ($part->status === 'reordered' && $before !== 'reordered') {
+            $events[] = ['part_ordered', 'Part re-ordered', 'Re-ordered: '.$this->describe($part, 'quantity_ordered').$expected];
+        }
+        // Written to the job's activity only: nobody has to act on it.
+        $closedLine = $part->status !== $before ? match ($part->status) {
+            'returned' => "Part returned: {$part->part_name}",
+            'cancelled' => "Part order cancelled: {$part->part_name}",
+            default => null,
+        } : null;
         $moreArrived = $part->status !== $before || (float) $part->quantity_received > $hadReceived;
         if (in_array($part->status, JobPart::ARRIVED, true) && $moreArrived) {
             $events[] = ['part_arrived', 'Part arrived', 'Arrived: '.$part->part_name
                 .($part->quantity_received > 0 ? ' – '.$this->receivedText($part) : '')];
         }
 
-        DB::transaction(function () use ($job, $part, $by, $events) {
+        DB::transaction(function () use ($job, $part, $by, $events, $closedLine) {
             $isNew = ! $part->exists;
             $part->save();
             if ($isNew) {
@@ -78,6 +88,9 @@ class JobPartService
             }
             foreach ($events as [, , $line]) {
                 $this->jobs->history($job, $job->status, $by->id, $line);
+            }
+            if ($closedLine) {
+                $this->jobs->history($job, $job->status, $by->id, $closedLine);
             }
         });
 
@@ -92,7 +105,8 @@ class JobPartService
     private function notify(ServiceJob $job, string $type, string $title, string $line, User $by): void
     {
         $job->loadMissing('customer:id,name');
-        $allReceived = $type === 'part_arrived' && $job->parts()->get()->every(fn (JobPart $p) => $p->status === 'received');
+        // Returned and cancelled parts aren't coming, so they don't hold up "all arrived".
+        $allReceived = $type === 'part_arrived' && $job->parts()->whereNotIn('status', JobPart::CLOSED)->get()->every(fn (JobPart $p) => $p->status === 'received');
         if ($allReceived) {
             $title = 'All parts arrived';
             $line .= '. Mark "Part received" on the job when it can go ahead.';
