@@ -11,6 +11,7 @@
 
 ### Changed
 - **A technician's job timeline shows only their own entries.** `GET /jobs/{id}` for a technician returns the `status_history` rows they made, plus the notes the office wrote on the job. The office's own activity (assigning, edits, parts, photos…) and other technicians' entries are left out. The office still gets everything.
+- **No empty cash close.** `POST /accounts/cash-close` refuses (422 on `date`) a day with nothing in it: no receipts of any method, no expense claims, no money or expenses from the office, and nothing carried forward. It used to create a ₹0 handover the office then had to "count". A day with only UPI / bank receipts, or with an undeposited balance carried from earlier, still closes. Applies to the office's force-close too.
 - **Rescheduling keeps the job's status.** An Open job moved to a later day stays Open (it used to become Pending); no visit has happened.
 - `GET /expense-claims?id=`: one claim, used when the web opens a claim from a notification.
 - **HSN code on part lines.** `invoice_items.hsn_code` / `estimate_items.hsn_code`; `items.*.hsn_code` (4–8 digits, parts only) on walk-in bills, job bills, bill edits and estimates. It wins over the price-list item's HSN code.

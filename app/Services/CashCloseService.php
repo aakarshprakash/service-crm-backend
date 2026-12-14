@@ -243,6 +243,13 @@ class CashCloseService
             $opening = $this->carryForward($technician);
             $expected = $opening + $cash + $cheque + $advances - $expenses;
 
+            // An empty day is not a handover: there is nothing to count, check or settle. (A day with only UPI
+            // receipts still closes, so the office checks them.)
+            if ($payments->isEmpty() && $claims->isEmpty() && $advanceRows->isEmpty() && $officeRows->isEmpty() && $opening === 0) {
+                throw ValidationException::withMessages(['date' => 'Nothing to hand over for '.CarbonImmutable::parse($date)->format('d M')
+                    .': no collections, expenses or money from the office, and nothing carried forward.']);
+            }
+
             // Below zero the office owes them: nothing is handed over, and the office pays it or carries it forward.
             $due = max(0, $expected);
             if ($amountConfirmed !== $due && blank($remarks)) {
