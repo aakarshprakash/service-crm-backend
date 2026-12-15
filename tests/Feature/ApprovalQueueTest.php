@@ -13,7 +13,7 @@ use App\Services\NotificationService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
-/** The office's approvals page: what waits for whom, oldest first, and the morning reminder. */
+/** The office's approvals page: job decisions waiting, oldest first, and the morning reminder. */
 class ApprovalQueueTest extends TestCase
 {
     use RefreshDatabase;
@@ -75,29 +75,27 @@ class ApprovalQueueTest extends TestCase
         $this->leftAs('part_pending'); // waits for a part, not for the office
         $newer = $this->cancelRequested(now()->subHours(2)->toDateTimeString());
         $older = $this->cancelRequested(now()->subDays(3)->toDateTimeString());
-        $this->claim(now()->subDays(2)->toDateTimeString());
+        $this->claim(now()->subDays(2)->toDateTimeString()); // has its own page: not listed here
 
         $this->forgetGuards()->actingAsUser($this->ctx['admin']);
         $data = $this->getJson('/api/v1/approvals')->assertOk()->json('data');
 
-        $this->assertSame(['cancel', 'resume', 'blocked', 'claims', 'cash', 'leave'], array_keys($data['kinds']));
+        $this->assertSame(['cancel', 'resume', 'blocked'], array_keys($data['kinds']));
         $this->assertSame([$older->id, $newer->id], array_column($data['kinds']['cancel']['items'], 'id'));
         $this->assertSame('Customer sold the unit', $data['kinds']['cancel']['items'][0]['note']);
         $this->assertSame([$asked->id], array_column($data['kinds']['resume']['items'], 'id'));
         $this->assertSame('Customer is home now', $data['kinds']['resume']['items'][0]['note']);
         $this->assertSame([$blocked->id], array_column($data['kinds']['blocked']['items'], 'id'));
-        $this->assertSame(1, $data['kinds']['claims']['count']);
-        $this->assertSame(25000, $data['kinds']['claims']['items'][0]['amount']);
-        $this->assertSame(5, $data['total']);
+        $this->assertSame(4, $data['total']);
         $this->assertSame($data['kinds']['cancel']['oldest'], $data['oldest']);
 
-        // A coordinator decides jobs and leave, not money.
+        // A coordinator decides jobs too.
         $this->forgetGuards()->actingAsUser($this->makeUser($this->tenant, Role::Coordinator));
-        $this->assertSame(['cancel', 'resume', 'blocked', 'leave'], array_keys($this->getJson('/api/v1/approvals')->assertOk()->json('data.kinds')));
+        $this->assertSame(['cancel', 'resume', 'blocked'], array_keys($this->getJson('/api/v1/approvals')->assertOk()->json('data.kinds')));
 
-        // An accountant decides money, not jobs.
+        // An accountant decides no jobs: nothing here.
         $this->forgetGuards()->actingAsUser($this->makeUser($this->tenant, Role::Accountant));
-        $this->assertSame(['claims', 'cash'], array_keys($this->getJson('/api/v1/approvals')->assertOk()->json('data.kinds')));
+        $this->assertSame(0, $this->getJson('/api/v1/approvals')->assertOk()->json('data.total'));
 
         $this->forgetGuards()->actingAsUser($this->tech);
         $this->getJson('/api/v1/approvals')->assertForbidden();
@@ -138,7 +136,7 @@ class ApprovalQueueTest extends TestCase
             'user_id' => $this->ctx['admin']->id, 'type' => 'approvals_waiting', 'channel' => 'in_app',
             'message' => 'Waiting over a day: 1 cancellation(s).',
         ]);
-        // The accountant's only item is a few hours old.
+        // An accountant decides no jobs, and the claim has its own page.
         $this->assertDatabaseMissing('notification_logs', ['user_id' => $accountant->id, 'type' => 'approvals_waiting']);
         $this->assertDatabaseMissing('notification_logs', ['user_id' => $this->tech->id, 'type' => 'approvals_waiting']);
     }

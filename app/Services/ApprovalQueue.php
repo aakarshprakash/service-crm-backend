@@ -2,9 +2,6 @@
 
 namespace App\Services;
 
-use App\Models\CashClose;
-use App\Models\ExpenseClaim;
-use App\Models\LeaveRequest;
 use App\Models\ServiceJob;
 use App\Models\User;
 use App\Support\TenantContext;
@@ -14,9 +11,9 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 
 /**
- * Everything waiting for someone in the office to decide, oldest first: a technician's request to cancel or to
- * go back to a job, pending jobs nobody can visit until the office approves, expense claims, cash handovers
- * and leave. Each person sees only the kinds their role decides.
+ * Job decisions waiting for the office, oldest first: a technician's request to cancel or to go back to a job,
+ * and pending jobs nobody can visit until the office approves. Each person sees only the kinds their role decides.
+ * (Expense claims, cash handovers and leave have their own pages.)
  */
 class ApprovalQueue
 {
@@ -25,9 +22,6 @@ class ApprovalQueue
         'cancel' => 'jobs.approve_cancel',
         'resume' => 'jobs.approve_resume',
         'blocked' => 'jobs.approve_resume',
-        'claims' => 'expenses.manage',
-        'cash' => 'cash.verify',
-        'leave' => 'leave.approve',
     ];
 
     /** Rows sent per kind; the count is always the full number. */
@@ -82,7 +76,7 @@ class ApprovalQueue
         if (! array_sum($old)) {
             return 0;
         }
-        $labels = ['cancel' => 'cancellation(s)', 'resume' => 'resume request(s)', 'blocked' => 'pending job(s) waiting for approval', 'claims' => 'expense claim(s)', 'cash' => 'cash handover(s)', 'leave' => 'leave request(s)'];
+        $labels = ['cancel' => 'cancellation(s)', 'resume' => 'resume request(s)', 'blocked' => 'pending job(s) waiting for approval'];
         $roles = array_values(array_unique(array_merge(...array_map(fn ($ability) => config('permissions')[$ability] ?? [], array_values(self::KINDS)))));
 
         $told = 0;
@@ -116,39 +110,6 @@ class ApprovalQueue
                     ->has('visits')->withMax('visits', 'end_time')->get()
                     ->map(fn (ServiceJob $j) => $this->jobRow($j, $j->visits_max_end_time ? Carbon::parse($j->visits_max_end_time) : $j->updated_at, null, $j->technician?->name))
                 : collect(),
-
-            'claims' => ExpenseClaim::where('status', 'pending')->with(['user:id,name', 'category:id,name', 'job:id,crm_call_id'])->get()
-                ->map(fn (ExpenseClaim $c) => [
-                    'id' => $c->id,
-                    'ref' => $c->job?->crm_call_id,
-                    'title' => $c->category?->name ?? 'Expense',
-                    'person' => $c->user?->name,
-                    'note' => $c->description,
-                    'amount' => (int) $c->amount,
-                    'since' => $c->created_at?->toIso8601String(),
-                ]),
-
-            'cash' => CashClose::where('status', 'submitted')->with('technician:id,name')->get()
-                ->map(fn (CashClose $c) => [
-                    'id' => $c->id,
-                    'ref' => $c->close_date?->toDateString(),
-                    'title' => 'Cash handover',
-                    'person' => $c->technician?->name,
-                    'note' => $c->technician_remarks,
-                    'amount' => (int) ($c->amount_confirmed ?? $c->expected_in_hand),
-                    'since' => ($c->submitted_at ?? $c->created_at)?->toIso8601String(),
-                ]),
-
-            'leave' => LeaveRequest::where('status', 'pending')->with(['user:id,name', 'type:id,name'])->get()
-                ->map(fn (LeaveRequest $l) => [
-                    'id' => $l->id,
-                    'ref' => $l->from_date?->toDateString().($l->to_date && ! $l->to_date->equalTo($l->from_date) ? ' – '.$l->to_date->toDateString() : ''),
-                    'title' => $l->type?->name ?? 'Leave',
-                    'person' => $l->user?->name,
-                    'note' => $l->reason,
-                    'amount' => null,
-                    'since' => $l->created_at?->toIso8601String(),
-                ]),
         };
 
         return $rows->sortBy(fn ($r) => $r['since'] ?? '9999')->values();
