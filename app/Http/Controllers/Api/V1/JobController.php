@@ -241,7 +241,8 @@ class JobController extends Controller
     public function update(Request $request, int $id): JsonResponse
     {
         $job = ServiceJob::findOrFail($id);
-        $correcting = $job->status === JobStatus::Completed && app(TenantContext::class)->tenant()?->setting('jobs.edit_completed');
+        // A completed job's details (serial, model, dates, notes) are corrected in place, with a reason; reopening is for more work.
+        $correcting = $job->status === JobStatus::Completed;
         if ($job->status->isFinal() && ! $correcting) {
             throw ValidationException::withMessages(['status' => 'Closed jobs cannot be edited.']);
         }
