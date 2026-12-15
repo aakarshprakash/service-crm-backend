@@ -79,6 +79,7 @@ class JobPartPendingTest extends TestCase
         $this->getJson('/api/v1/jobs/counts')->assertJsonPath('data.part_pending', 1);
 
         // No visit yet, so it is open again; the note is cleared and the technician is told.
+        $this->partArrived($job->id);
         $this->postJson("/api/v1/jobs/{$job->id}/part-received")->assertOk()
             ->assertJsonPath('data.status', 'open')->assertJsonPath('data.part_pending_note', null)->assertJsonPath('data.part_pending_at', null);
         $this->assertTrue(NotificationLog::withoutGlobalScopes()->where('type', 'part_received')->where('user_id', $tech->id)->exists());
@@ -128,6 +129,7 @@ class JobPartPendingTest extends TestCase
 
         $this->forgetGuards();
         $this->actingAsUser($this->admin);
+        $this->partArrived($job->id);
         $this->postJson("/api/v1/jobs/{$job->id}/part-received")->assertOk()->assertJsonPath('data.status', 'pending');
 
         $this->postJson("/api/v1/jobs/{$job->id}/cancel", ['reason' => 'Customer declined'])->assertOk();

@@ -239,7 +239,7 @@ class TechnicianAppFlowTest extends TestCase
         [$job] = $this->jobWithProduct();
         $other = $this->makeUser($this->ctx['tenant'], Role::Technician);
         $this->forgetGuards()->actingAsUser($this->ctx['admin']);
-        $this->patchJson("/api/v1/jobs/{$job->id}/assign", ['technician_id' => $other->id])->assertOk();
+        $this->patchJson("/api/v1/jobs/{$job->id}/assign", ['technician_id' => $other->id, 'scheduled_at' => now()->toDateTimeString()])->assertOk();
         $this->forgetGuards()->actingAsUser($other)->postJson("/api/v1/jobs/{$job->id}/notes", ['note' => 'Other tech was here'])->assertCreated();
         $this->forgetGuards()->actingAsUser($this->ctx['admin']);
         $this->patchJson("/api/v1/jobs/{$job->id}/assign", ['technician_id' => $this->tech->id])->assertOk();

@@ -110,6 +110,7 @@ class JobResumeApprovalTest extends TestCase
     {
         $job = $this->leftAs('part_pending');
         $this->getJson("/api/v1/jobs/{$job->id}")->assertJsonPath('data.needs_resume_approval', true);
+        $this->partArrived($job->id);
         $this->forgetGuards()->actingAsUser($this->ctx['admin'])->postJson("/api/v1/jobs/{$job->id}/part-received")->assertOk();
         $this->getJson("/api/v1/jobs/{$job->id}")->assertJsonPath('data.status', 'pending')->assertJsonPath('data.needs_resume_approval', false);
 

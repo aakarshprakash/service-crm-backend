@@ -255,6 +255,9 @@ class JobController extends Controller
         }
         $data = $request->validate($rules, self::EXTERNAL_CALL_ID_MESSAGES + ['reason.required' => 'Say why the completed job is being edited.']);
         $reason = Arr::pull($data, 'reason');
+        if (array_key_exists('scheduled_at', $data) && blank($data['scheduled_at']) && $job->assigned_technician_id && ! $job->status->isFinal()) {
+            throw ValidationException::withMessages(['scheduled_at' => 'A job with a technician needs a visit date. Remove the technician first to clear it.']);
+        }
         $data['customer_id'] = $job->customer_id;
         $this->assertProductBelongsToCustomer($data);
         unset($data['customer_id']);

@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Enums\JobStatus;
 use App\Enums\Role;
+use App\Models\JobPart;
 use App\Models\JobStatusHistory;
 use App\Models\ServiceJob;
 use App\Models\Tenant;
@@ -21,8 +22,10 @@ class JobService
     {
         $job = DB::transaction(function () use ($data, $creator) {
             $tenant = Tenant::findOrFail($creator?->tenant_id ?? app(TenantContext::class)->id());
+            $technician = null;
             if (! empty($data['assigned_technician_id'])) {
-                $this->technicianOrFail((int) $data['assigned_technician_id']);
+                $technician = $this->technicianOrFail((int) $data['assigned_technician_id']);
+                $this->requireVisitDate($data['scheduled_at'] ?? null);
             }
 
             $job = new ServiceJob($data);
@@ -35,6 +38,9 @@ class JobService
             }
             $job->save();
             $this->history($job, JobStatus::Open, $creator?->id, $job->parent_job_id ? 'Follow-up call created' : 'Job created');
+            if ($technician) {
+                $this->history($job, JobStatus::Open, $creator?->id, "Assigned to {$technician->name}");
+            }
 
             return $job;
         });
@@ -61,6 +67,8 @@ class JobService
         if ($job->assigned_technician_id === $technicianId && (! $scheduledAt || $job->scheduled_at?->equalTo(\Illuminate\Support\Carbon::parse($scheduledAt)))) {
             return $job;
         }
+        // A technician is always given a visit date: the job's own, or the one set now.
+        $this->requireVisitDate($scheduledAt ?? $job->scheduled_at);
 
         $reassigned = $job->assigned_technician_id && $job->assigned_technician_id !== $technicianId;
         $previous = $job->assigned_technician_id;
@@ -121,6 +129,9 @@ class JobService
     public function autoAssign(ServiceJob $job, User $by): array
     {
         $this->ensureNotFinal($job);
+        if (! $job->scheduled_at) {
+            return ['assigned' => false, 'technician' => null, 'open_jobs' => null, 'reason' => 'Set the visit date first: a technician is only assigned with a visit date.'];
+        }
         $pick = $this->autoAssigner->pick($job);
         if (! $pick['technician']) {
             return ['assigned' => false, 'technician' => null, 'open_jobs' => null, 'reason' => $pick['reason']];
@@ -175,7 +186,18 @@ class JobService
             'priority' => $parent->priority,
             'call_type' => $parent->call_type,
             'assigned_technician_id' => $parent->assigned_technician_id,
-        ], array_filter($data, fn ($v) => $v !== null), ['parent_job_id' => $parent->id]), $by);
+        ], array_filter($data, fn ($v) => $v !== null),
+            // "Assign later" (an empty technician) is a choice: it must not fall back to the original job's technician.
+            array_key_exists('assigned_technician_id', $data) ? ['assigned_technician_id' => $data['assigned_technician_id']] : [],
+            ['parent_job_id' => $parent->id]), $by);
+    }
+
+    /** A technician is never assigned without a visit date: the office plans the visit when it hands the job over. */
+    private function requireVisitDate(mixed $scheduledAt): void
+    {
+        if (blank($scheduledAt)) {
+            throw ValidationException::withMessages(['scheduled_at' => 'Set the visit date and time to assign a technician.']);
+        }
     }
 
     /** A technician can't close a job as cancelled: it waits here, reason attached, until someone who may approve decides. */
@@ -385,6 +407,15 @@ class JobService
     {
         if ($job->status !== JobStatus::PartPending) {
             throw ValidationException::withMessages(['status' => 'This job is not waiting for a part.']);
+        }
+        // Released only by parts that are recorded and have all arrived. Returned and cancelled parts aren't coming.
+        $live = $job->parts()->whereNotIn('status', JobPart::CLOSED)->get();
+        if ($live->isEmpty()) {
+            throw ValidationException::withMessages(['status' => 'No part is recorded on this job. Add the part under "Parts ordered" and mark it arrived first.']);
+        }
+        $waiting = $live->filter(fn (JobPart $p) => $p->status !== 'received');
+        if ($waiting->isNotEmpty()) {
+            throw ValidationException::withMessages(['status' => 'Still waiting for: '.$waiting->pluck('part_name')->map(fn ($n) => trim($n))->implode(', ').'. Mark each part arrived first.']);
         }
         $this->transition($job, $job->visits()->exists() ? JobStatus::Pending : JobStatus::Open, $by->id, 'Part received');
         $this->grantResume($job, $by);

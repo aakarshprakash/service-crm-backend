@@ -201,6 +201,7 @@ class OfficeJobFixesTest extends TestCase
         // Only completed jobs reopen.
         $this->postJson("/api/v1/jobs/{$job->id}/reopen", ['status' => 'pending', 'note' => 'x', 'password' => self::PASSWORD])->assertStatus(422);
         // The part arriving puts it back in the technician's queue as usual.
+        $this->partArrived($job->id);
         $this->postJson("/api/v1/jobs/{$job->id}/part-received")->assertOk();
         $this->assertSame('pending', ServiceJob::find($job->id)->status->value);
     }
