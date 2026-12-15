@@ -76,6 +76,15 @@ abstract class TestCase extends BaseTestCase
         return $user;
     }
 
+    /** A part recorded on the job that has fully arrived: "Part received" needs every recorded part in. */
+    protected function partArrived(int $jobId, string $name = 'PCB'): void
+    {
+        $tenantId = \App\Models\ServiceJob::withoutGlobalScopes()->whereKey($jobId)->value('tenant_id');
+        app(TenantContext::class)->runAs($tenantId, fn () => \App\Models\JobPart::create([
+            'job_id' => $jobId, 'part_name' => $name, 'status' => 'received', 'quantity_needed' => 1, 'quantity_received' => 1, 'received_on' => now()->toDateString(),
+        ]));
+    }
+
     /** The office's go-ahead for the next visit on a job left pending (tested on its own in JobResumeApprovalTest). */
     protected function allowResume(int $jobId): void
     {

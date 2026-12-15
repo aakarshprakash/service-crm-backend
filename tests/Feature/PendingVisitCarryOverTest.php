@@ -37,7 +37,7 @@ class PendingVisitCarryOverTest extends TestCase
     /** A job whose first visit, by the first technician, has a serial photo, a voice note and a summary, and is left pending. */
     private function leftPendingWithUploads(): int
     {
-        $job = $this->makeJob($this->tenant, $this->makeCustomer($this->tenant), $this->tech);
+        $job = $this->makeJob($this->tenant, $this->makeCustomer($this->tenant), $this->tech, ['scheduled_at' => now()]);
         $this->forgetGuards()->actingAsUser($this->tech);
         $visit = $this->postJson("/api/v1/jobs/{$job->id}/visits/start", ['service_type' => 'office'])->assertCreated()->json('data.id');
         $this->postJson("/api/v1/visits/{$visit}/images", ['type' => 'serial', 'image' => UploadedFile::fake()->image('serial.jpg', 400, 300)])->assertCreated();

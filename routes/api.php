@@ -122,6 +122,8 @@ Route::prefix('v1')->group(function () {
         // Dashboards
         Route::get('dashboard', [DashboardController::class, 'tenant'])->middleware('can:dashboard.view');
         Route::get('dashboard/technician', [DashboardController::class, 'technician'])->middleware('can:visits.execute');
+        Route::get('approvals', [DashboardController::class, 'approvals'])->middleware('can:dashboard.view');
+        Route::get('approvals/summary', [DashboardController::class, 'approvalsSummary'])->middleware('can:dashboard.view');
 
         // Users & attendance
         Route::middleware('can:users.view')->group(function () {

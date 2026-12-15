@@ -143,7 +143,7 @@ class OfficeJobFixesTest extends TestCase
         $this->assertNotSame('completed', $job->fresh()->status->value);
     }
 
-    public function test_office_edits_a_completed_job_and_sets_status_only_while_switched_on(): void
+    public function test_office_corrects_a_completed_job_and_sets_status_only_while_switched_on(): void
     {
         ['tenant' => $tenant] = $this->makeTenant();
         $tech = $this->makeUser($tenant, Role::Technician);
@@ -153,13 +153,12 @@ class OfficeJobFixesTest extends TestCase
         $set = fn (string $status) => $this->postJson("/api/v1/jobs/{$job->id}/status", ['status' => $status, 'reason' => 'Office check']);
         $edit = ['priority' => 'high', 'reason' => 'Serial number mismatch'];
 
-        // Both switches start off.
-        $this->actingAsUser($admin)->patchJson("/api/v1/jobs/{$job->id}", $edit)->assertStatus(422);
+        // Setting the status needs its switch; correcting details never does, but needs a reason.
+        $this->actingAsUser($admin);
         $set('pending')->assertStatus(422);
-
-        $this->putJson('/api/v1/settings/preferences', ['jobs' => ['edit_completed' => true, 'manual_status' => true]])->assertOk();
         $this->patchJson("/api/v1/jobs/{$job->id}", ['priority' => 'high'])->assertStatus(422)->assertJsonValidationErrors('reason');
         $this->patchJson("/api/v1/jobs/{$job->id}", $edit)->assertOk();
+        $this->putJson('/api/v1/settings/preferences', ['jobs' => ['manual_status' => true]])->assertOk();
         $this->assertSame(['completed', $finished], [$job->fresh()->status->value, $job->fresh()->completed_at->toIso8601String()]);
         $this->assertDatabaseHas('job_status_history', ['job_id' => $job->id, 'remarks' => 'Edited after completion: Serial number mismatch']);
 
@@ -201,6 +200,7 @@ class OfficeJobFixesTest extends TestCase
         // Only completed jobs reopen.
         $this->postJson("/api/v1/jobs/{$job->id}/reopen", ['status' => 'pending', 'note' => 'x', 'password' => self::PASSWORD])->assertStatus(422);
         // The part arriving puts it back in the technician's queue as usual.
+        $this->partArrived($job->id);
         $this->postJson("/api/v1/jobs/{$job->id}/part-received")->assertOk();
         $this->assertSame('pending', ServiceJob::find($job->id)->status->value);
     }

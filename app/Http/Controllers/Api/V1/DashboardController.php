@@ -11,6 +11,7 @@ use App\Models\Payment;
 use App\Models\Review;
 use App\Models\ServiceJob;
 use App\Models\User;
+use App\Services\ApprovalQueue;
 use App\Services\AttendanceService;
 use App\Services\CashCloseService;
 use App\Services\Reports\LocationAnalysis;
@@ -42,6 +43,31 @@ class DashboardController extends Controller
         }
 
         return $this->ok($data);
+    }
+
+    /**
+     * What waits for this person to decide, oldest first, by kind (see ApprovalQueue). Not cached: it depends on
+     * the person's role and should show a decision the moment it is made.
+     */
+    public function approvals(Request $request, ApprovalQueue $queue): JsonResponse
+    {
+        $kinds = $queue->for($request->user());
+        $oldest = collect($kinds)->pluck('oldest')->filter()->min();
+
+        return $this->ok([
+            'total' => collect($kinds)->sum('count'),
+            'oldest' => $oldest,
+            'kinds' => $kinds,
+        ]);
+    }
+
+    /** How many decisions wait for this person, for the sidebar and dashboard: polled, so kept to one small query. */
+    public function approvalsSummary(Request $request, ApprovalQueue $queue): JsonResponse
+    {
+        return $this->ok($queue->summary($request->user()) + [
+            // Whether the sidebar may glow red (Settings → Preferences → Jobs).
+            'alert' => (bool) app(TenantContext::class)->tenant()?->setting('jobs.approvals_alert', true),
+        ]);
     }
 
     /** FR-3.1 technician home: own counters, today's jobs, cash in hand, active visit. */

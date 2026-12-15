@@ -6,6 +6,7 @@ use App\Models\ReportExport;
 use App\Models\ServiceJob;
 use App\Models\Tenant;
 use App\Models\User;
+use App\Services\ApprovalQueue;
 use App\Services\DayEndService;
 use App\Services\NotificationService;
 use App\Support\TenantContext;
@@ -50,6 +51,13 @@ Schedule::call(function (NotificationService $notifications, TenantContext $cont
         });
     });
 })->name('jobs-attention')->dailyAt('09:30')->timezone('Asia/Kolkata')->withoutOverlapping();
+
+// Morning nudge for approvers: one notice each, only for what has waited over a day and only for what their role decides.
+Schedule::call(function (NotificationService $notifications, TenantContext $context, ApprovalQueue $queue) {
+    Tenant::whereIn('status', ['trial', 'active'])->each(function (Tenant $tenant) use ($notifications, $context, $queue) {
+        $context->runAs($tenant->id, fn () => $queue->remindApprovers($notifications));
+    });
+})->name('approvals-waiting')->dailyAt('10:00')->timezone('Asia/Kolkata')->withoutOverlapping();
 
 // End of day, at the time each company set: punch out anyone still punched in, close visits left running.
 Schedule::call(function (DayEndService $dayEnd, TenantContext $context) {

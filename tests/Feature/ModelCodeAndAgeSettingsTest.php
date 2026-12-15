@@ -68,7 +68,7 @@ class ModelCodeAndAgeSettingsTest extends TestCase
         $this->actingAsUser($this->admin);
         $customer = $this->postJson('/api/v1/customers', ['name' => 'Asha', 'phone' => '9811100001', 'products' => [['serial_no' => 'S1']]])->assertCreated()->json('data');
         $job = $this->postJson('/api/v1/jobs', [
-            'customer_id' => $customer['id'], 'customer_product_id' => $customer['products'][0]['id'], 'priority' => 'low', 'call_type' => 'crm_call', 'assigned_technician_id' => $tech->id,
+            'customer_id' => $customer['id'], 'customer_product_id' => $customer['products'][0]['id'], 'priority' => 'low', 'call_type' => 'crm_call', 'assigned_technician_id' => $tech->id, 'scheduled_at' => now()->toDateTimeString(),
         ])->assertCreated()->json('data.id');
 
         $this->forgetGuards();

@@ -241,7 +241,8 @@ class JobController extends Controller
     public function update(Request $request, int $id): JsonResponse
     {
         $job = ServiceJob::findOrFail($id);
-        $correcting = $job->status === JobStatus::Completed && app(TenantContext::class)->tenant()?->setting('jobs.edit_completed');
+        // A completed job's details (serial, model, dates, notes) are corrected in place, with a reason; reopening is for more work.
+        $correcting = $job->status === JobStatus::Completed;
         if ($job->status->isFinal() && ! $correcting) {
             throw ValidationException::withMessages(['status' => 'Closed jobs cannot be edited.']);
         }
@@ -255,6 +256,9 @@ class JobController extends Controller
         }
         $data = $request->validate($rules, self::EXTERNAL_CALL_ID_MESSAGES + ['reason.required' => 'Say why the completed job is being edited.']);
         $reason = Arr::pull($data, 'reason');
+        if (array_key_exists('scheduled_at', $data) && blank($data['scheduled_at']) && $job->assigned_technician_id && ! $job->status->isFinal()) {
+            throw ValidationException::withMessages(['scheduled_at' => 'A job with a technician needs a visit date. Remove the technician first to clear it.']);
+        }
         $data['customer_id'] = $job->customer_id;
         $this->assertProductBelongsToCustomer($data);
         unset($data['customer_id']);

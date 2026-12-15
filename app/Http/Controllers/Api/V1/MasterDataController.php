@@ -114,7 +114,8 @@ class MasterDataController extends Controller
             // Whether bills can be edited right now (Settings → Preferences → Edit invoices).
             'invoice_edit' => app(\App\Services\InvoiceService::class)->editStatus($tenant)['enabled'],
             // The two office overrides on the job page (Settings → Preferences → Jobs).
-            'job_edit_completed' => (bool) $tenant->setting('jobs.edit_completed'),
+            // Always on now (a completed job is corrected in place); kept for app builds that still read it.
+            'job_edit_completed' => true,
             'job_manual_status' => (bool) $tenant->setting('jobs.manual_status'),
             // What the technician app shows: changed in Settings, no app update needed.
             'tech_app' => ['show_leave' => (bool) $tenant->setting('tech_app.show_leave'), 'gst_bills' => (bool) $tenant->setting('tech_app.gst_bills', true)],

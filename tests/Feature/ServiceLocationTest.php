@@ -47,7 +47,7 @@ class ServiceLocationTest extends TestCase
         $customer = $this->makeCustomer($this->tenant);
 
         return $this->actingAsUser($this->admin)->postJson('/api/v1/jobs', array_merge([
-            'customer_id' => $customer->id, 'priority' => 'medium', 'call_type' => 'crm_call',
+            'customer_id' => $customer->id, 'priority' => 'medium', 'call_type' => 'crm_call', 'scheduled_at' => now()->toDateTimeString(),
         ], $extra));
     }
 
