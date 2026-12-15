@@ -61,6 +61,15 @@ class DashboardController extends Controller
         ]);
     }
 
+    /** How many decisions wait for this person, for the sidebar and dashboard: polled, so kept to one small query. */
+    public function approvalsSummary(Request $request, ApprovalQueue $queue): JsonResponse
+    {
+        return $this->ok($queue->summary($request->user()) + [
+            // Whether the sidebar may glow red (Settings → Preferences → Jobs).
+            'alert' => (bool) app(TenantContext::class)->tenant()?->setting('jobs.approvals_alert', true),
+        ]);
+    }
+
     /** FR-3.1 technician home: own counters, today's jobs, cash in hand, active visit. */
     public function technician(Request $request, CashCloseService $cash): JsonResponse
     {

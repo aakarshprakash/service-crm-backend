@@ -124,6 +124,7 @@ class SettingsController extends Controller
             'jobs.tech_keep_until_feedback' => ['sometimes', 'boolean'],
             'jobs.edit_completed' => ['sometimes', 'boolean'],
             'jobs.manual_status' => ['sometimes', 'boolean'],
+            'jobs.approvals_alert' => ['sometimes', 'boolean'],
             'tech_app' => ['sometimes', 'array'],
             'tech_app.show_leave' => ['sometimes', 'boolean'],
             'tech_app.gst_bills' => ['sometimes', 'boolean'],

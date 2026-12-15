@@ -11,6 +11,7 @@ use App\Models\User;
 use App\Services\ApprovalQueue;
 use App\Services\NotificationService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
 
 /** The office's approvals page: job decisions waiting, oldest first, and the morning reminder. */
@@ -64,6 +65,49 @@ class ApprovalQueueTest extends TestCase
 
             return $claim;
         });
+    }
+
+    public function test_the_sidebar_alert_is_on_until_switched_off_in_preferences(): void
+    {
+        $this->actingAsUser($this->makeUser($this->tenant, Role::Admin));
+        $this->getJson('/api/v1/approvals/summary')->assertOk()->assertJsonPath('data.alert', true);
+        $this->putJson('/api/v1/settings/preferences', ['jobs' => ['approvals_alert' => false]])->assertOk();
+        $this->getJson('/api/v1/approvals/summary')->assertOk()->assertJsonPath('data.alert', false);
+    }
+
+    public function test_the_summary_matches_the_list_in_one_jobs_query(): void
+    {
+        $asked = $this->leftAs('pending');
+        $this->forgetGuards()->actingAsUser($this->tech);
+        $this->postJson("/api/v1/jobs/{$asked->id}/resume-request", ['note' => 'Customer is home now'])->assertOk();
+        $this->travel(-3)->days();
+        $this->leftAs('pending');
+        $this->travelBack();
+        $this->leftAs('part_pending');
+        $this->cancelRequested(now()->subDays(2)->toDateTimeString());
+        $other = $this->makeTenant('other')['tenant'];
+        $this->makeJob($other, $this->makeCustomer($other), null, ['status' => 'cancel_requested']);
+
+        $check = function (int $total) {
+            $list = $this->getJson('/api/v1/approvals')->assertOk()->json('data');
+            DB::enableQueryLog();
+            DB::flushQueryLog();
+            $summary = $this->getJson('/api/v1/approvals/summary')->assertOk()->json('data');
+            $jobQueries = collect(DB::getQueryLog())->filter(fn ($q) => str_contains($q['query'], 'service_jobs'));
+            DB::disableQueryLog();
+            $this->assertCount(1, $jobQueries);
+            $this->assertSame($total, $summary['total']);
+            $this->assertSame([$list['total'], $list['oldest']], [$summary['total'], $summary['oldest']]);
+        };
+        $this->forgetGuards()->actingAsUser($this->makeUser($this->tenant, Role::Admin));
+        $check(3);
+
+        // Without approval to resume, only the cancellation waits.
+        $this->putJson('/api/v1/settings/preferences', ['jobs' => ['resume_needs_approval' => false]])->assertOk();
+        $check(1);
+
+        $this->forgetGuards()->actingAsUser($this->makeUser($this->tenant, Role::Accountant));
+        $this->getJson('/api/v1/approvals/summary')->assertOk()->assertJsonPath('data.total', 0)->assertJsonPath('data.oldest', null);
     }
 
     public function test_each_role_sees_what_it_decides_oldest_first(): void

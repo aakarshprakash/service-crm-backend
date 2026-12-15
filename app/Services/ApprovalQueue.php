@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Enums\JobStatus;
 use App\Models\ServiceJob;
 use App\Models\User;
 use App\Support\TenantContext;
@@ -40,9 +41,11 @@ class ApprovalQueue
      */
     public function for(User $user): array
     {
+        $kinds = $this->kindsFor($user);
+        $all = $this->rows($kinds);
         $out = [];
-        foreach ($this->kindsFor($user) as $kind) {
-            $rows = $this->rows($kind);
+        foreach ($kinds as $kind) {
+            $rows = $all[$kind];
             $out[$kind] = [
                 'count' => $rows->count(),
                 'oldest' => $rows->first()['since'] ?? null,
@@ -54,6 +57,30 @@ class ApprovalQueue
     }
 
     /**
+     * Just how many wait for this person and since when, in one query without loading any job. The sidebar asks for
+     * this every minute from every open page.
+     *
+     * @return array{total: int, oldest: ?string}
+     */
+    public function summary(User $user): array
+    {
+        $kinds = $this->active($this->kindsFor($user));
+        if (! $kinds) {
+            return ['total' => 0, 'oldest' => null];
+        }
+        // The same start of the wait as since(), per job.
+        $row = $this->waiting($kinds)->toBase()->selectRaw(<<<'SQL'
+            COUNT(*) AS total, MIN(CASE
+                WHEN status = 'cancel_requested' THEN COALESCE(cancel_requested_at, updated_at)
+                WHEN resume_requested_at IS NOT NULL THEN resume_requested_at
+                ELSE COALESCE((SELECT MAX(end_time) FROM job_visits WHERE job_visits.job_id = service_jobs.id), updated_at)
+            END) AS oldest
+            SQL)->first();
+
+        return ['total' => (int) $row->total, 'oldest' => $row->oldest ? Carbon::parse($row->oldest)->toIso8601String() : null];
+    }
+
+    /**
      * How many of each kind have waited longer than $before, for the daily reminder. Worked out once per company,
      * then summed per person by what their role decides.
      *
@@ -61,9 +88,10 @@ class ApprovalQueue
      */
     public function waitingSince(CarbonInterface $before): array
     {
-        return collect(array_keys(self::KINDS))
-            ->mapWithKeys(fn (string $kind) => [$kind => $this->rows($kind)->filter(fn ($r) => $r['since'] && Carbon::parse($r['since'])->lt($before))->count()])
-            ->all();
+        return array_map(
+            fn (Collection $rows) => $rows->filter(fn ($r) => $r['since'] && Carbon::parse($r['since'])->lt($before))->count(),
+            $this->rows(array_keys(self::KINDS)),
+        );
     }
 
     /**
@@ -91,33 +119,62 @@ class ApprovalQueue
         return $told;
     }
 
-    /** One kind's rows, oldest first. `since` is when it started waiting for the office. */
-    private function rows(string $kind): Collection
+    /**
+     * The jobs waiting, by kind, each oldest first: one query for all the kinds, with only the columns a row shows.
+     *
+     * @return array<string, Collection>
+     */
+    private function rows(array $kinds): array
     {
-        $rows = match ($kind) {
-            'cancel' => $this->jobs()->where('status', 'cancel_requested')->with('cancelRequester:id,name')->get()
-                ->map(fn (ServiceJob $j) => $this->jobRow($j, $j->cancel_requested_at ?? $j->updated_at, $j->cancel_reason, $j->cancelRequester?->name ?? $j->technician?->name)),
+        $active = $this->active($kinds);
+        $jobs = $active ? $this->waiting($active)
+            ->select(['id', 'tenant_id', 'crm_call_id', 'status', 'customer_id', 'assigned_technician_id', 'cancel_reason', 'cancel_requested_by', 'cancel_requested_at', 'resume_requested_at', 'resume_request_note', 'updated_at'])
+            ->withMax('visits', 'end_time')
+            ->with(['customer:id,name,city', 'technician:id,name', 'cancelRequester:id,name'])
+            ->get()->groupBy(fn (ServiceJob $j) => $this->kindOf($j)) : collect();
 
-            'resume' => $this->resumeNeedsApproval()
-                ? $this->jobs()->whereIn('status', ['pending', 'part_pending'])->whereNull('resume_approved_at')->whereNotNull('resume_requested_at')->get()
-                    ->map(fn (ServiceJob $j) => $this->jobRow($j, $j->resume_requested_at, $j->resume_request_note, $j->technician?->name))
-                : collect(),
+        $out = [];
+        foreach ($kinds as $kind) {
+            $out[$kind] = $jobs->get($kind, collect())->toBase()->map(fn (ServiceJob $j) => match ($kind) {
+                'cancel' => $this->jobRow($j, $j->cancel_requested_at ?? $j->updated_at, $j->cancel_reason, $j->cancelRequester?->name ?? $j->technician?->name),
+                'resume' => $this->jobRow($j, $j->resume_requested_at, $j->resume_request_note, $j->technician?->name),
+                'blocked' => $this->jobRow($j, $j->visits_max_end_time ? Carbon::parse($j->visits_max_end_time) : $j->updated_at, null, $j->technician?->name),
+            })->sortBy(fn ($r) => $r['since'] ?? '9999')->values();
+        }
 
-            // Left pending by a technician who hasn't asked to go back: nobody can visit until the office approves.
-            // Part pending jobs are left out: they wait for a part, and its arrival is the go-ahead.
-            'blocked' => $this->resumeNeedsApproval()
-                ? $this->jobs()->where('status', 'pending')->whereNull('resume_approved_at')->whereNull('resume_requested_at')
-                    ->has('visits')->withMax('visits', 'end_time')->get()
-                    ->map(fn (ServiceJob $j) => $this->jobRow($j, $j->visits_max_end_time ? Carbon::parse($j->visits_max_end_time) : $j->updated_at, null, $j->technician?->name))
-                : collect(),
-        };
-
-        return $rows->sortBy(fn ($r) => $r['since'] ?? '9999')->values();
+        return $out;
     }
 
-    private function jobs(): Builder
+    /** The kinds that can hold anything: no job waits to be resumed where the company doesn't ask for approval. */
+    private function active(array $kinds): array
     {
-        return ServiceJob::query()->with(['customer:id,name,city', 'technician:id,name']);
+        return $this->resumeNeedsApproval() ? $kinds : array_values(array_intersect($kinds, ['cancel']));
+    }
+
+    /** Which kind a job found by waiting() is. */
+    private function kindOf(ServiceJob $j): string
+    {
+        return match (true) {
+            $j->status === JobStatus::CancelRequested => 'cancel',
+            $j->resume_requested_at !== null => 'resume',
+            default => 'blocked',
+        };
+    }
+
+    /** Jobs of any of these kinds. */
+    private function waiting(array $kinds): Builder
+    {
+        return ServiceJob::query()->where(function (Builder $any) use ($kinds) {
+            foreach ($kinds as $kind) {
+                $any->orWhere(fn (Builder $q) => match ($kind) {
+                    'cancel' => $q->where('status', 'cancel_requested'),
+                    'resume' => $q->whereIn('status', ['pending', 'part_pending'])->whereNull('resume_approved_at')->whereNotNull('resume_requested_at'),
+                    // Left pending by a technician who hasn't asked to go back: nobody can visit until the office approves.
+                    // Part pending jobs are left out: they wait for a part, and its arrival is the go-ahead.
+                    'blocked' => $q->where('status', 'pending')->whereNull('resume_approved_at')->whereNull('resume_requested_at')->has('visits'),
+                });
+            }
+        });
     }
 
     private function jobRow(ServiceJob $j, ?CarbonInterface $since, ?string $note, ?string $person): array
