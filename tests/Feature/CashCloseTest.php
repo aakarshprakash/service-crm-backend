@@ -245,7 +245,21 @@ class CashCloseTest extends TestCase
         Carbon::setTestNow();
     }
 
-    public function test_expenses_the_office_entered_for_the_technician_are_added_to_the_hand_over(): void
+    public function test_a_claim_paid_from_own_money_comes_off_the_hand_over_once_approved(): void
+    {
+        $this->collect(210000, 'cash', 210000);
+        $claim = $this->claim('own_money', 27000);
+        $this->actingAsUser($this->accountant);
+        $url = '/api/v1/accounts/cash-summary?technician_id='.$this->tech->id.'&date='.$this->today();
+
+        // Still waiting for approval: nothing has been paid yet.
+        $this->getJson($url)->assertJsonPath('data.expected_in_hand', 210000)->assertJsonCount(0, 'data.expense_claims');
+
+        $this->postJson("/api/v1/expense-claims/{$claim}/approve", ['payment_method' => 'cash'])->assertOk();
+        $this->getJson($url)->assertJsonPath('data.expected_in_hand', 183000)->assertJsonPath('data.expenses', 27000)->assertJsonCount(1, 'data.expense_claims');
+    }
+
+    public function test_expenses_the_office_entered_for_the_technician_come_off_the_hand_over(): void
     {
         $this->collect(100000, 'cash', 100000);
         $claim = $this->claim('cash_in_hand', 5000);
@@ -263,7 +277,7 @@ class CashCloseTest extends TestCase
             ->assertJsonPath('data.office_expenses.0.id', $id)
             // Everything the edit form saves, so editing from the popup wipes nothing.
             ->assertJsonStructure(['data' => ['office_expenses' => [['expense_category_id', 'reference_no', 'branch_id', 'user_id']]]])
-            ->assertJsonPath('data.expected_in_hand', 120000);
+            ->assertJsonPath('data.expected_in_hand', 70000);
         $this->actingAsUser($this->tech)->getJson($url)->assertOk()->assertJsonCount(1, 'data.office_expenses');
     }
 
