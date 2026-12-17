@@ -183,6 +183,24 @@ class OfficeJobFixesTest extends TestCase
         $this->forgetGuards()->actingAsUser($admin)->getJson("/api/v1/invoices/{$first->id}")->assertOk()->assertJsonCount(1, 'data.job.visits');
         $this->getJson("/api/v1/invoices/{$second['id']}")->assertOk()->assertJsonCount(2, 'data.job.visits');
         $this->get("/api/v1/invoices/{$second['id']}/pdf")->assertOk();
+
+        // Both bills in one file, for the office and for the technician on the job, in either design.
+        foreach (['classic', 'modern'] as $design) {
+            $this->inTenant($tenant, fn () => $tenant->fresh()->update(['settings' => ['invoice_template' => $design] + (array) $tenant->fresh()->settings]));
+            $pdf = $this->get("/api/v1/jobs/{$job->id}/invoices/pdf")->assertOk()->assertHeader('content-type', 'application/pdf');
+            $this->assertSame(3, preg_match_all('#/Type\s*/Page\b#', $pdf->getContent()), "A summary page and two invoices ({$design}).");
+        }
+        $this->forgetGuards()->actingAsUser($tech)->get("/api/v1/jobs/{$job->id}/invoices/pdf")->assertOk();
+        $share = $this->getJson("/api/v1/jobs/{$job->id}/invoices/share")->assertOk()->json('data');
+        $this->assertStringContainsString('2 invoices', $share['message']);
+        $this->assertStringContainsString($first->invoice_number, $share['message']);
+
+        // The link in the message opens without signing in. The link to one invoice can't be turned into it.
+        $link = parse_url($share['pdf_link'], PHP_URL_PATH);
+        $this->forgetGuards();
+        $this->get($link)->assertOk()->assertHeader('content-type', 'application/pdf');
+        $this->get(dirname($link).'/'.str_repeat('a', 40))->assertNotFound();
+        $this->forgetGuards()->actingAsUser($this->makeUser($tenant, Role::Technician))->get("/api/v1/jobs/{$job->id}/invoices/pdf")->assertNotFound();
     }
 
     public function test_jobs_list_filters_by_brand(): void

@@ -128,6 +128,15 @@ class PortalController extends Controller
         return $invoices->pdf($invoice)->download($invoice->invoice_number.'.pdf');
     }
 
+    /** All the bills of one job in one PDF. */
+    public function jobInvoicesPdf(Request $request, int $id, InvoiceService $invoices): Response
+    {
+        $bills = InvoiceService::issued(Invoice::where('customer_id', $request->user()->customer_id)->where('job_id', $id)->get());
+        abort_if($bills->isEmpty(), 404);
+
+        return $invoices->combinedPdf($bills)->download(InvoiceService::combinedFilename($bills->first()));
+    }
+
     /** FR-11.5 online payment for a pending invoice. */
     public function payInvoice(Request $request, int $id, PaymentService $payments): JsonResponse
     {

@@ -21,6 +21,7 @@
     .meta td { padding: 2px 0; }
     .items th { background: #0f3d63; color: #fff; padding: 6px 5px; font-size: 8.5px; text-align: left; }
     .items td { padding: 6px 5px; border-bottom: 1px solid #e2e8f0; vertical-align: top; }
+    .items th.right, .hsn th.right { text-align: right; }
     .items tr.alt td { background: #f8fafc; }
     .totals td { padding: 3px 0; }
     .grand td { font-size: 13px; font-weight: bold; color: #0f3d63; border-top: 2px solid #0f6cbd; padding-top: 6px; }
@@ -147,7 +148,7 @@
                 @if ($invoice->payments->isNotEmpty())
                     <div class="label" style="margin-top:10px">Payments received</div>
                     @foreach ($invoice->payments as $payment)
-                        <div class="muted">{{ $payment->paid_at?->timezone($tz)->format('d M Y') }} · {{ ucwords(str_replace('_', ' ', $payment->method)) }} · {{ $money($payment->amount) }}{{ $payment->receipt_number ? ' · '.$payment->receipt_number : '' }}</div>
+                        <div class="muted">{{ $payment->paid_at?->timezone($tz)->format('d M Y') }} · {{ $payment->method === 'upi' ? 'UPI' : ucwords(str_replace('_', ' ', $payment->method)) }} · {{ $money($payment->amount) }}{{ $payment->receipt_number ? ' · '.$payment->receipt_number : '' }}</div>
                     @endforeach
                 @endif
             </td>

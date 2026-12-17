@@ -48,7 +48,7 @@ class VisitService
             if (! in_array($job->status, [JobStatus::Open, JobStatus::Pending, JobStatus::PartPending], true)) {
                 throw ValidationException::withMessages(['job' => $job->status === JobStatus::InProgress
                     ? 'A visit is already in progress for this job.'
-                    : 'This job is '.$job->status->value.'.']);
+                    : 'This job is '.str_replace('_', ' ', $job->status->value).'.']);
             }
             if ($job->needs_resume_approval) {
                 throw ValidationException::withMessages(['job' => 'This job was left '.str_replace('_', ' ', $job->status->value).'. Ask the office to approve it before the next visit.']);

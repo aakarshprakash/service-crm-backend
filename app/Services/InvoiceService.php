@@ -19,6 +19,7 @@ use App\Support\Money;
 use App\Support\QrCode;
 use App\Support\TenantContext;
 use App\Support\DocumentNumber;
+use Illuminate\Support\Collection;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -448,11 +449,13 @@ class InvoiceService
     }
 
     /**
-     * What the customer reads with the invoice: the job, what was done, and what was paid.
+     * What the customer reads with the invoice: the job, what was done, and what was paid. With $all, the job's bills go
+     * together in one PDF.
      *
+     * @param  Collection<int, Invoice>|null  $all
      * @return array{phone: ?string, message: string, pdf_link: string, filename: string}
      */
-    public function shareMessage(Invoice $invoice): array
+    public function shareMessage(Invoice $invoice, ?Collection $all = null): array
     {
         $tenant = Tenant::cached($invoice->tenant_id);
         $invoice->loadMissing(['customer', 'job.complaintType:id,name', 'job.customerProduct.product.brand', 'job.customerProduct.product.category', 'job.customerProduct.brand', 'job.customerProduct.category']);
@@ -467,7 +470,7 @@ class InvoiceService
         ]));
 
         $blocks = [
-            ["Dear {$invoice->customer?->name},", "Thank you for choosing {$tenant->name}. Your invoice is below."],
+            ["Dear {$invoice->customer?->name},", "Thank you for choosing {$tenant->name}. ".($all ? 'Your invoices are below.' : 'Your invoice is below.')],
             array_filter([
                 $job ? "*Job {$job->crm_call_id}*" : null,
                 $job?->complaintType ? "Service: {$job->complaintType->name}" : null,
@@ -475,11 +478,12 @@ class InvoiceService
                 $visit?->actionTaken ? "Work done: {$visit->actionTaken->name}" : null,
                 $visit?->end_time ? 'Date: '.$visit->end_time->copy()->timezone($tenant->timezone)->format('d M Y').($visit->technician ? ", by {$visit->technician->name}" : '') : null,
             ]),
+            $all?->map(fn (Invoice $i) => "Invoice {$i->invoice_number}: ".$money((int) $i->total_amount))->all() ?? [],
             array_filter([
-                "*Invoice {$invoice->invoice_number}*",
-                'Total: '.$money((int) $invoice->total_amount),
-                'Paid: '.$money((int) $invoice->paid_amount),
-                $invoice->balance_amount > 0 ? 'Balance: '.$money((int) $invoice->balance_amount) : null,
+                $all ? "*{$all->count()} invoices*" : "*Invoice {$invoice->invoice_number}*",
+                'Total: '.$money((int) ($all ? $all->sum('total_amount') : $invoice->total_amount)),
+                'Paid: '.$money((int) ($all ? $all->sum('paid_amount') : $invoice->paid_amount)),
+                ($all ? $all->sum('balance_amount') : $invoice->balance_amount) > 0 ? 'Balance: '.$money((int) ($all ? $all->sum('balance_amount') : $invoice->balance_amount)) : null,
             ]),
             array_filter([$tenant->phone ? "{$tenant->name}, {$tenant->phone}" : $tenant->name]),
         ];
@@ -488,8 +492,8 @@ class InvoiceService
         return [
             'phone' => $digits === '' ? null : (strlen($digits) === 10 ? "91{$digits}" : $digits),
             'message' => implode("\n\n", array_map(fn ($b) => implode("\n", $b), array_filter($blocks))),
-            'pdf_link' => url("/api/v1/pay/{$invoice->pay_token}/pdf"),
-            'filename' => 'Invoice-'.preg_replace('/[^\w-]/', '_', $invoice->invoice_number).'.pdf',
+            'pdf_link' => url("/api/v1/pay/{$invoice->pay_token}/".($all ? 'all/'.self::combinedKey($invoice) : 'pdf')),
+            'filename' => $all ? self::combinedFilename($invoice) : 'Invoice-'.preg_replace('/[^\w-]/', '_', $invoice->invoice_number).'.pdf',
         ];
     }
 
@@ -504,6 +508,79 @@ class InvoiceService
     public function pdf(Invoice $invoice, ?string $template = null): \Barryvdh\DomPDF\PDF
     {
         $tenant = Tenant::cached($invoice->tenant_id);
+        $template = $this->template($tenant, $template);
+        $pdf = Pdf::loadView("pdf.invoice-{$template}", $this->printData($invoice, $tenant))->setPaper('a4');
+        if ($template === 'classic') {
+            self::addPageNumbers($pdf);
+        }
+
+        return $pdf;
+    }
+
+    /** A job's bills that can go to the customer: not one still waiting for the visit, nor one cancelled at zero. */
+    public static function issued(Collection $invoices): Collection
+    {
+        return $invoices->filter(fn (Invoice $i) => ! $i->is_prebill && ($i->total_amount !== 0 || $i->paid_amount !== 0))->sortBy('id')->values();
+    }
+
+    /**
+     * All of a job's bills in one file: a page that adds them up, then each invoice as it was issued. The first page is
+     * only a summary, so every GST invoice keeps its own number and its own page.
+     *
+     * @param  Collection<int, Invoice>  $invoices  of one job
+     */
+    public function combinedPdf(Collection $invoices): \Barryvdh\DomPDF\PDF
+    {
+        $tenant = Tenant::cached($invoices->first()->tenant_id);
+        $template = $this->template($tenant);
+        $data = $invoices->map(fn (Invoice $i) => $this->printData($i, $tenant));
+        $pages = $data->map(fn (array $d) => view("pdf.invoice-{$template}", $d)->render());
+        [$head] = explode('<body>', $pages->first(), 2);
+        $sum = fn (string $column) => (int) $invoices->sum($column);
+        $upi = $this->upiFor($invoices->first()->branch_id, $sum('balance_amount'), "Job {$invoices->first()->job?->crm_call_id}");
+
+        $summary = view('pdf.invoice-summary', [
+            'bills' => $data, 'tenant' => $tenant, 'customer' => $invoices->first()->customer, 'job' => $invoices->first()->job, 'first' => $data->first(),
+            'amount' => $data->first()['amount'], 'tz' => $tenant->timezone, 'unit' => ($tenant->currency ?: 'INR') === 'INR' ? 'Rs.' : $tenant->currency,
+            'total' => $sum('total_amount'), 'paid' => $sum('paid_amount'), 'balance' => $sum('balance_amount'), 'taxable' => $sum('taxable_amount'),
+            'tax' => (int) $data->sum('tax'), 'hasGst' => $invoices->contains('is_gst', true), 'words' => Money::inWords($sum('total_amount'), $tenant->currency),
+            'payments' => $invoices->flatMap(fn (Invoice $i) => $i->payments->map(fn ($p) => [$i->invoice_number, $p]))->sortBy(fn ($row) => $row[1]->paid_at)->values(),
+            'upi' => $upi, 'upiQr' => $upi ? QrCode::pngDataUri($upi['link'], 4) : null, 'margin' => $template === 'modern' ? '26px 30px 40px' : '0',
+        ])->render();
+
+        // The modern design's footer is fixed, so it prints on every page: once is enough.
+        $footer = '#<div class="foot">.*?</div>#s';
+        $bodies = $pages->map(fn (string $html) => '<div style="page-break-before: always">'.preg_replace($footer, '', explode('</body>', explode('<body>', $html, 2)[1], 2)[0]).'</div>');
+        $foot = preg_match($footer, $pages->first(), $m) ? $m[0] : '';
+        $pdf = Pdf::loadHTML($head.'<body>'.$foot.$summary.$bodies->implode('').'</body></html>')->setPaper('a4');
+        if ($template === 'classic') {
+            self::addPageNumbers($pdf);
+        }
+
+        return $pdf;
+    }
+
+    /** "Invoices-SC-2612-00087.pdf" */
+    public static function combinedFilename(Invoice $invoice): string
+    {
+        return 'Invoices-'.preg_replace('/[^\w-]/', '_', (string) $invoice->job?->crm_call_id).'.pdf';
+    }
+
+    /** Proves a link to all the bills of a job was made by us: the link to one invoice doesn't open the others. */
+    public static function combinedKey(Invoice $invoice): string
+    {
+        return substr(hash_hmac('sha256', "job-invoices:{$invoice->pay_token}", (string) config('app.key')), 0, 40);
+    }
+
+    private function template(Tenant $tenant, ?string $wanted = null): string
+    {
+        $template = in_array($wanted, self::TEMPLATES, true) ? $wanted : $tenant->setting('invoice_template', 'classic');
+
+        return in_array($template, self::TEMPLATES, true) ? $template : 'classic';
+    }
+
+    private function printData(Invoice $invoice, Tenant $tenant): array
+    {
         // Invoices created before GST support: work out the breakup once (an issued plain invoice keeps taxable = total).
         if ($invoice->exists && $invoice->gst_breakup === null && $invoice->taxable_amount === 0 && $invoice->total_amount !== 0) {
             $invoice->is_gst = $this->startsAsGst($tenant, $invoice->job_id ? 'job_bills' : 'walkin_bills');
@@ -514,15 +591,7 @@ class InvoiceService
             'job.customerProduct.product.brand', 'job.customerProduct.brand', 'job.complaintType',
         ]);
 
-        $template = in_array($template, self::TEMPLATES, true) ? $template : $tenant->setting('invoice_template', 'classic');
-        $template = in_array($template, self::TEMPLATES, true) ? $template : 'classic';
-
-        $pdf = Pdf::loadView("pdf.invoice-{$template}", $this->pdfData($invoice, $tenant))->setPaper('a4');
-        if ($template === 'classic') {
-            self::addPageNumbers($pdf);
-        }
-
-        return $pdf;
+        return $this->pdfData($invoice, $tenant);
     }
 
     /** "Page 1 of 2" at the foot of each page; the total is only known once the PDF is laid out. */
@@ -625,22 +694,24 @@ class InvoiceService
      */
     public function upi(Invoice $invoice): ?array
     {
-        if ($invoice->balance_amount <= 0) {
-            return null;
-        }
-        $account = UpiAccount::forBranch($invoice->branch_id);
+        return $this->upiFor($invoice->branch_id, (int) $invoice->balance_amount, "Invoice {$invoice->invoice_number}", $invoice->tenant_id);
+    }
+
+    private function upiFor(?int $branchId, int $due, string $note, ?int $tenantId = null): ?array
+    {
+        $account = $due > 0 ? UpiAccount::forBranch($branchId) : null;
         if (! $account) {
             return null;
         }
-        $tenant = Tenant::find($invoice->tenant_id);
+        $tenant = Tenant::find($tenantId ?? $account->tenant_id);
 
         return [
             'account_id' => $account->id,
             'name' => $account->name,
             'vpa' => $account->vpa,
             'payee_name' => $account->payee_name,
-            'amount' => $invoice->balance_amount,
-            'link' => $account->link($invoice->balance_amount, "Invoice {$invoice->invoice_number}", $tenant?->currency ?? 'INR'),
+            'amount' => $due,
+            'link' => $account->link($due, $note, $tenant?->currency ?? 'INR'),
         ];
     }
 }

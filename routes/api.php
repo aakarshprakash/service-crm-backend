@@ -54,6 +54,7 @@ Route::prefix('v1')->group(function () {
         Route::get('portal/company/{slug}', [AuthController::class, 'portalCompany'])->where('slug', '[a-z0-9-]+');
         Route::get('pay/{token}', [PublicPaymentController::class, 'show']);
         Route::get('pay/{token}/pdf', [PublicPaymentController::class, 'pdf']);
+        Route::get('pay/{token}/all/{key}', [PublicPaymentController::class, 'allPdf'])->where('key', '[a-f0-9]{40}');
         Route::post('pay/{token}/order', [PublicPaymentController::class, 'createOrder']);
         Route::post('pay/{token}/confirm', [PublicPaymentController::class, 'confirm']);
         // The estimate PDF behind the link shared with the customer.
@@ -471,6 +472,8 @@ Route::prefix('v1')->group(function () {
             Route::get('invoices/{id}', [InvoiceController::class, 'show'])->whereNumber('id');
             Route::get('invoices/{id}/pdf', [InvoiceController::class, 'pdf'])->whereNumber('id');
             Route::get('invoices/{id}/share', [InvoiceController::class, 'share'])->whereNumber('id');
+            Route::get('jobs/{id}/invoices/pdf', [InvoiceController::class, 'jobPdf'])->whereNumber('id');
+            Route::get('jobs/{id}/invoices/share', [InvoiceController::class, 'jobShare'])->whereNumber('id');
         });
         Route::middleware('can:payments.record')->group(function () {
             Route::post('invoices/{id}/pay', [InvoiceController::class, 'recordPayment'])->whereNumber('id');
@@ -555,6 +558,7 @@ Route::prefix('v1')->group(function () {
             Route::get('complaint-types', [PortalController::class, 'complaintTypes']);
             Route::get('invoices', [PortalController::class, 'invoices']);
             Route::get('invoices/{id}/pdf', [PortalController::class, 'invoicePdf'])->whereNumber('id');
+            Route::get('jobs/{id}/invoices/pdf', [PortalController::class, 'jobInvoicesPdf'])->whereNumber('id');
             Route::post('invoices/{id}/pay', [PortalController::class, 'payInvoice'])->whereNumber('id');
             Route::post('invoices/{id}/confirm', [PortalController::class, 'confirmPayment'])->whereNumber('id');
             Route::post('jobs/{id}/review', [PortalController::class, 'review'])->whereNumber('id');

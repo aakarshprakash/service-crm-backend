@@ -17,6 +17,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\Support\Collection;
 use Illuminate\Validation\Rule;
 
 class InvoiceController extends Controller
@@ -131,6 +132,30 @@ class InvoiceController extends Controller
         $invoice = $this->scoped($request)->findOrFail($id);
 
         return $this->invoices->pdf($invoice)->download($invoice->invoice_number.'.pdf');
+    }
+
+    /** Every bill of a job in one PDF: a summary page, then the invoices. */
+    public function jobPdf(Request $request, int $id): Response
+    {
+        $invoices = $this->jobInvoices($request, $id);
+
+        return $this->invoices->combinedPdf($invoices)->download(InvoiceService::combinedFilename($invoices->first()));
+    }
+
+    /** The WhatsApp message for all the bills of a job together. */
+    public function jobShare(Request $request, int $id): JsonResponse
+    {
+        $invoices = $this->jobInvoices($request, $id);
+
+        return $this->ok($this->invoices->shareMessage($invoices->last(), $invoices->count() > 1 ? $invoices : null));
+    }
+
+    private function jobInvoices(Request $request, int $jobId): Collection
+    {
+        $invoices = InvoiceService::issued($this->scoped($request)->where('job_id', $jobId)->get());
+        abort_if($invoices->isEmpty(), 404, 'This job has no invoices yet.');
+
+        return $invoices;
     }
 
     /**
