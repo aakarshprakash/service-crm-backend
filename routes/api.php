@@ -90,7 +90,7 @@ Route::prefix('v1')->group(function () {
             Route::post('logout', [AuthController::class, 'logout']);
             Route::put('profile', [AuthController::class, 'updateProfile']);
             Route::put('password', [AuthController::class, 'changePassword'])->middleware('throttle:login');
-            Route::post('two-factor', [AuthController::class, 'twoFactorSetup']);
+            Route::post('two-factor', [AuthController::class, 'twoFactorSetup'])->middleware('throttle:login');
             Route::post('two-factor/confirm', [AuthController::class, 'twoFactorConfirm'])->middleware('throttle:login');
             Route::delete('two-factor', [AuthController::class, 'twoFactorDisable']);
             // Own limit, outside the shared per-user API budget: technician app builds before
@@ -141,6 +141,7 @@ Route::prefix('v1')->group(function () {
             // Access control for staff logins (web, Technician app, Manager app).
             Route::get('users/{id}/sessions', [UserController::class, 'sessions'])->whereNumber('id');
             Route::delete('users/{id}/sessions/{session}', [UserController::class, 'revokeSession'])->whereNumber(['id', 'session']);
+            Route::delete('users/{id}/two-factor', [UserController::class, 'resetTwoFactor'])->whereNumber('id');
             Route::post('users/{id}/sign-out', [UserController::class, 'signOutEverywhere'])->whereNumber('id');
             Route::post('users/{id}/password', [UserController::class, 'resetPassword'])->whereNumber('id')->middleware('throttle:20,1');
         });

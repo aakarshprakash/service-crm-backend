@@ -128,6 +128,8 @@ class SettingsController extends Controller
             'jobs.blink_unassigned' => ['sometimes', 'boolean'],
             'jobs.pre_invoice' => ['sometimes', 'boolean'],
             'jobs.prefill_parts' => ['sometimes', 'boolean'],
+            'security' => ['sometimes', 'array'],
+            'security.two_factor' => ['sometimes', 'boolean'],
             'tech_app' => ['sometimes', 'array'],
             'tech_app.show_leave' => ['sometimes', 'boolean'],
             'tech_app.gst_bills' => ['sometimes', 'boolean'],

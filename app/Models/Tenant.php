@@ -92,6 +92,8 @@ class Tenant extends Model
         'gst' => ['service_sac' => '998719', 'service_rate' => 18, 'part_rate' => 18, 'job_bills' => 'gst', 'walkin_bills' => 'gst', 'estimates' => 'gst', 'estimate_prices' => 'before_gst', 'walkin_prices' => 'include_gst', 'job_prices' => 'include_gst'],
         // Printed on invoices, for customers paying by bank transfer.
         'bank' => ['account_name' => null, 'bank_name' => null, 'account_no' => null, 'ifsc' => null, 'branch' => null],
+        // two_factor: staff may protect their own sign-in with a code (My profile). Off: nobody is asked for one.
+        'security' => ['two_factor' => true],
         'invoice_template' => 'classic', // classic | modern
         'estimate_template' => 'modern', // EstimateService::TEMPLATES: modern | classic
         // Whether the company signature and stamp print by default. Estimates: on; invoices: off. Each estimate can override.

@@ -125,7 +125,19 @@ class User extends Authenticatable
 
     public function hasTwoFactor(): bool
     {
-        return $this->two_factor_confirmed_at !== null && ! empty($this->two_factor_secret);
+        return $this->two_factor_confirmed_at !== null && ($this->two_factor_method === 'email' || ! empty($this->two_factor_secret));
+    }
+
+    /** Asked for a code at sign-in: set up by the person, and the company has the feature on. */
+    public function needsTwoFactor(): bool
+    {
+        return $this->hasTwoFactor() && $this->twoFactorAllowed();
+    }
+
+    /** The company can switch two-step sign-in off (Settings). Platform admins have no company: always on. */
+    public function twoFactorAllowed(): bool
+    {
+        return ! $this->tenant || (bool) $this->tenant->setting('security.two_factor', true);
     }
 
     /** Abilities from config/permissions.php for this user's role. */
