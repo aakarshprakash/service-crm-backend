@@ -291,7 +291,7 @@ class SalaryAdvanceService
 
     private function tell(SalaryAdvance $advance, string $title, string $message): void
     {
-        $this->notifications->notifyUser(User::findOrFail($advance->user_id), 'salary_advance_decided', $title, trim($message), ['salary_advance_id' => $advance->id]);
+        $this->notifications->notifyUser(User::findOrFail($advance->user_id), 'salary_advance_decided', $title, trim($message), ['salary_advance_id' => $advance->id, 'mine' => true]);
     }
 
     private function money(SalaryAdvance $advance, int $amount): string
