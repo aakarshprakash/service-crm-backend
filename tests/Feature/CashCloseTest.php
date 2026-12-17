@@ -90,6 +90,24 @@ class CashCloseTest extends TestCase
         $this->assertDatabaseMissing('payments', ['collected_by' => $this->tech->id, 'cash_close_id' => null]);
     }
 
+    public function test_cash_collected_after_the_hand_over_goes_on_the_next_one(): void
+    {
+        $this->collect(50000, 'cash', 50000);
+        $this->actingAsUser($this->tech);
+        $this->postJson('/api/v1/accounts/cash-close', ['date' => $this->today(), 'amount_confirmed' => 50000])->assertCreated();
+        $this->getJson('/api/v1/accounts/cash-summary?date='.$this->today())->assertJsonPath('data.after_close', 0);
+
+        $this->collect(30000, 'cash', 30000);
+        $this->collect(20000, 'upi', 20000);
+        $this->actingAsUser($this->tech);
+        $this->getJson('/api/v1/accounts/cash-summary?date='.$this->today())
+            ->assertJsonPath('data.after_close', 30000)->assertJsonPath('data.expected_in_hand', 50000);
+
+        $this->travel(1)->days();
+        $this->postJson('/api/v1/accounts/cash-close', ['date' => $this->today(), 'amount_confirmed' => 30000, 'force' => true])
+            ->assertCreated()->assertJsonPath('data.cash_total', 30000);
+    }
+
     public function test_previous_day_must_be_closed_first_unless_admin_forces(): void
     {
         $yesterday = now($this->tenant->timezone)->subDay();

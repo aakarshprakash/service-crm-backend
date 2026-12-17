@@ -99,6 +99,8 @@ class CashCloseService
             'expense_claims' => $claims->map($this->claimRow(...))->values(),
             // Expenses the office entered for this technician: paid out of their cash, so part of 'expenses'.
             'office_expenses' => $officeRows->map(fn (Expense $e) => $this->officeExpenseRow($e) + ['locked' => $locked])->values(),
+            // Cash and cheques taken after this hand-over went in: they go on the next one.
+            'after_close' => $existing ? (int) $this->unclosedPayments($technician, $this->endOfDay($tenant, $date))->whereIn('method', ['cash', 'cheque'])->sum('amount') : 0,
             'pending_dates' => $existing ? [] : $this->pendingDatesBefore($technician, $tenant, $date),
             'payments' => $rows->map(fn (Payment $p) => [
                 'id' => $p->id,
