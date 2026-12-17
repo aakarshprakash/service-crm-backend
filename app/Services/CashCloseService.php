@@ -31,12 +31,15 @@ use Illuminate\Validation\ValidationException;
  * paid from collected cash (not rejected) are deducted from what must be handed over.
  * A technician may submit with claims still pending, but the office decides them first:
  * it cannot close on their behalf, or verify the handover, while one is undecided.
+ * What a technician's office wallet pays (WalletService) is shown with the day but is never part of the handover.
  */
 class CashCloseService
 {
     private const IN_HAND = ['cash', 'cheque'];
 
     private const DIGITAL = ['upi', 'bank_transfer'];
+
+    public function __construct(private WalletService $wallet) {}
 
     /** FR-15.1: auto-computed summary for a technician and date. */
     public function summary(User $technician, string $date): array
@@ -56,7 +59,7 @@ class CashCloseService
         $digital = (int) $rows->whereIn('method', self::DIGITAL)->sum('amount');
         $opening = $existing?->opening_balance ?? $this->carryForward($technician);
         $claims = ($existing
-            ? ExpenseClaim::where('cash_close_id', $existing->id)->where('status', '!=', 'rejected')
+            ? ExpenseClaim::where('cash_close_id', $existing->id)->where('status', '!=', 'rejected')->whereColumn('amount', '>', 'wallet_amount')
             : $this->unclosedClaims($technician, $date))
             ->with(['category:id,name', 'job:id,crm_call_id'])->orderBy('claim_date')->get();
         $advanceRows = ($existing ? CashAdvance::where('cash_close_id', $existing->id) : $this->unclosedAdvances($technician, $date))
@@ -64,7 +67,7 @@ class CashCloseService
         $officeRows = ($existing ? Expense::where('cash_close_id', $existing->id) : $this->unclosedOfficeExpenses($technician, $date))
             ->with('category:id,name')->orderBy('expense_date')->orderBy('id')->get();
         $advances = $existing ? $existing->total_advances : (int) $advanceRows->sum('amount');
-        $expenses = $existing ? $existing->total_expenses : (int) $claims->sum('amount') + (int) $officeRows->sum('amount');
+        $expenses = $existing ? $existing->total_expenses : self::cashSum($claims) + (int) $officeRows->sum('amount');
         // A close's office expenses stay editable until it is checked, or a later close carries its balance.
         $locked = $existing && ($existing->status !== 'submitted' || $this->hasLaterClose($existing));
 
@@ -91,6 +94,8 @@ class CashCloseService
                 'in_close' => (bool) $a->cash_close_id,
             ])->values(),
             'expected_in_hand' => $existing ? $existing->expected_in_hand : $opening + $cash + $cheque + $advances - $expenses,
+            // Their office wallet that day, for information: in no figure above. Null: they never had one.
+            'wallet' => $this->wallet->day($technician, $date),
             'expense_claims' => $claims->map($this->claimRow(...))->values(),
             // Expenses the office entered for this technician: paid out of their cash, so part of 'expenses'.
             'office_expenses' => $officeRows->map(fn (Expense $e) => $this->officeExpenseRow($e) + ['locked' => $locked])->values(),
@@ -117,7 +122,10 @@ class CashCloseService
         return [
             'id' => $c->id,
             'claim_date' => $c->claim_date->toDateString(),
-            'amount' => $c->amount,
+            // What comes off this handover. The whole bill is claim_amount: their wallet paid the rest of it.
+            'amount' => $c->cashPart(),
+            'claim_amount' => $c->amount,
+            'wallet_amount' => $c->wallet_amount,
             'status' => $c->status,
             'category' => $c->category?->name,
             'job_id' => $c->job_id,
@@ -239,7 +247,7 @@ class CashCloseService
             $advanceRows = $this->unclosedAdvances($technician, $date)->lockForUpdate()->get();
             $officeRows = $this->unclosedOfficeExpenses($technician, $date)->lockForUpdate()->get();
             $advances = (int) $advanceRows->sum('amount');
-            $expenses = (int) $claims->sum('amount') + (int) $officeRows->sum('amount');
+            $expenses = self::cashSum($claims) + (int) $officeRows->sum('amount');
             $opening = $this->carryForward($technician);
             $expected = $opening + $cash + $cheque + $advances - $expenses;
 
@@ -306,7 +314,7 @@ class CashCloseService
                 throw ValidationException::withMessages(['status' => 'This cash close is already '.$close->status.'.']);
             }
             // Reported on the counted amount, the field every verify screen (web and manager app) shows errors under.
-            $this->assertClaimsDecided(ExpenseClaim::where('cash_close_id', $close->id)->lockForUpdate()->get(), Tenant::cached($close->tenant_id), 'amount_verified');
+            $this->assertClaimsDecided(ExpenseClaim::where('cash_close_id', $close->id)->whereColumn('amount', '>', 'wallet_amount')->lockForUpdate()->get(), Tenant::cached($close->tenant_id), 'amount_verified');
             // Against what is due, not a below-zero expected amount: counting nothing is not "extra" cash, which
             // would wipe out what the office owes the technician.
             $discrepancy = $amountVerified - $close->dueFromTechnician();
@@ -449,7 +457,7 @@ class CashCloseService
         }
         $claims = $this->cashClaims()->where('user_id', $technician->id)->with('category:id,name')->get();
         foreach ($claims as $c) {
-            $entries->push(['date' => $c->created_at, 'type' => 'expense', 'description' => 'Expense · '.$c->category?->name.($c->status === 'pending' ? ' (pending approval)' : ''), 'amount' => -$c->amount]);
+            $entries->push(['date' => $c->created_at, 'type' => 'expense', 'description' => 'Expense · '.$c->category?->name.($c->status === 'pending' ? ' (pending approval)' : ''), 'amount' => -$c->cashPart()]);
         }
         foreach (CashAdvance::where('technician_id', $technician->id)->get() as $a) {
             $entries->push(['date' => $a->created_at, 'type' => 'advance', 'description' => 'Paid by the office'.($a->note ? ' · '.$a->note : ''), 'amount' => $a->amount]);
@@ -500,7 +508,7 @@ class CashCloseService
             ->whereIn('method', self::IN_HAND)->where('paid_at', '<=', now()->addDay())
             ->groupBy('collected_by')->selectRaw('collected_by, SUM(amount) as total')->pluck('total', 'collected_by');
         $spent = $this->cashClaims()->whereIn('user_id', $ids)
-            ->whereNull('cash_close_id')->groupBy('user_id')->selectRaw('user_id, SUM(amount) as total')->pluck('total', 'user_id');
+            ->whereNull('cash_close_id')->groupBy('user_id')->selectRaw('user_id, SUM(amount - wallet_amount) as total')->pluck('total', 'user_id');
         $advanced = CashAdvance::query()->whereIn('technician_id', $ids)->whereNull('cash_close_id')
             ->groupBy('technician_id')->selectRaw('technician_id, SUM(amount) as total')->pluck('total', 'technician_id');
 
@@ -542,7 +550,7 @@ class CashCloseService
         if ($pending->isEmpty()) {
             return;
         }
-        $total = Money::format((int) $pending->sum('amount'), $tenant->currency ?? 'INR');
+        $total = Money::format(self::cashSum($pending), $tenant->currency ?? 'INR');
         $what = $pending->count() === 1 ? 'An expense claim' : $pending->count().' expense claims';
 
         throw ValidationException::withMessages([$field => "{$what} of {$total} paid from this cash ".($pending->count() === 1 ? 'is' : 'are').' waiting for approval. Approve or reject first.']);
@@ -573,13 +581,19 @@ class CashCloseService
 
     /**
      * Claims paid out of the technician's cash: those paid from cash in hand (until rejected), and those paid from
-     * their own money once approved, which the office reimburses out of what they hand over.
+     * their own money once approved, which the office reimburses out of what they hand over. Not those their office
+     * wallet pays in full; of one it pays in part, only cashPart() counts.
      */
     private function cashClaims(): Builder
     {
-        return ExpenseClaim::query()->where(fn ($q) => $q
+        return ExpenseClaim::query()->whereColumn('amount', '>', 'wallet_amount')->where(fn ($q) => $q
             ->where(fn ($q) => $q->where('paid_from', 'cash_in_hand')->where('status', '!=', 'rejected'))
             ->orWhere(fn ($q) => $q->where('paid_from', 'own_money')->where('status', 'approved')));
+    }
+
+    private static function cashSum(Collection $claims): int
+    {
+        return (int) $claims->sum(fn (ExpenseClaim $c) => $c->cashPart());
     }
 
     /** Cash claims not yet in a close (up to $date if given). */
