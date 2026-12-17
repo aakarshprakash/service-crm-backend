@@ -15,6 +15,7 @@ use App\Http\Controllers\Api\V1\HrController;
 use App\Http\Controllers\Api\V1\AuthController;
 use App\Http\Controllers\Api\V1\CashAdvanceController;
 use App\Http\Controllers\Api\V1\CashCloseController;
+use App\Http\Controllers\Api\V1\WalletController;
 use App\Http\Controllers\Api\V1\CustomerController;
 use App\Http\Controllers\Api\V1\DashboardController;
 use App\Http\Controllers\Api\V1\EstimateController;
@@ -445,6 +446,7 @@ Route::prefix('v1')->group(function () {
                 Route::get('cash-close', [CashCloseController::class, 'index']);
                 Route::get('cash-close/{id}', [CashCloseController::class, 'show'])->whereNumber('id');
                 Route::get('ledger', [CashCloseController::class, 'ledger']);
+                Route::get('wallet', [WalletController::class, 'show']);
             });
             Route::post('cash-close', [CashCloseController::class, 'submit'])->middleware('can:cash.submit');
             Route::middleware('can:cash.verify')->group(function () {
@@ -457,6 +459,9 @@ Route::prefix('v1')->group(function () {
             Route::middleware('can:expenses.manage')->group(function () {
                 Route::post('advances', [CashAdvanceController::class, 'store']);
                 Route::delete('advances/{id}', [CashAdvanceController::class, 'destroy'])->whereNumber('id');
+                // The office wallet: money only for expenses, apart from the cash close.
+                Route::post('wallet', [WalletController::class, 'store']);
+                Route::delete('wallet/{id}', [WalletController::class, 'destroy'])->whereNumber('id');
             });
         });
 

@@ -292,8 +292,8 @@ class HardDeleteService
         foreach (ExpenseClaim::where('expense_id', $expense->id)->get() as $claim) {
             // A claim paid from collected cash was deducted in a technician's cash close: give that back.
             if ($claim->cash_close_id && $claim->paid_from === 'cash_in_hand' && ($close = CashClose::lockForUpdate()->find($claim->cash_close_id))) {
-                $close->total_expenses = max(0, $close->total_expenses - $claim->amount);
-                $close->expected_in_hand += $claim->amount;
+                $close->total_expenses = max(0, $close->total_expenses - $claim->cashPart());
+                $close->expected_in_hand += $claim->cashPart();
                 $this->rebalance($close);
             }
             $this->removeFiles(array_filter([$claim->receipt_path]));
