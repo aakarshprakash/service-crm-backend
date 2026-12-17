@@ -10,6 +10,7 @@ use App\Models\ServiceJob;
 use App\Models\Tenant;
 use App\Models\UpiAccount;
 use App\Models\User;
+use App\Models\VisitCharge;
 use App\Support\Audit;
 use App\Support\Gst;
 use App\Support\IndianStates;
@@ -41,9 +42,19 @@ class InvoiceService
             $unbilled = $job->visits()->where('status', '!=', 'in_progress')->whereNull('invoice_id')->get();
             $charged = (int) $unbilled->sum('labour_charge') + (int) $unbilled->sum('spare_charge') !== 0;
 
-            $invoice = $job->invoice()->lockForUpdate()->first();
+            // Made by the office before the visit: the visit's charges replace its lines, so nothing is billed twice.
+            // A visit that leaves the job open and charges nothing leaves it waiting for the next one.
+            $prebill = $this->prebill($job, true);
+            if ($prebill && ($charged || $unbilled->contains('status', 'completed'))) {
+                $this->takeOver($prebill, $isGst, $pricesIncludeGst, $unbilled->max('end_time'));
+                $newBill = false;
+            } else {
+                $prebill = null;
+            }
+
+            $invoice = $prebill ?? $job->invoice()->lockForUpdate()->first();
             $byOffice = (bool) $invoice?->items()->exists();
-            if (! $charged && (! $invoice || $byOffice)) {
+            if (! $charged && ! $prebill && (! $invoice || $byOffice)) {
                 return $invoice;
             }
 
@@ -77,11 +88,46 @@ class InvoiceService
                 'total_amount' => $service + $spare,
                 'is_credit' => $visits->contains('payment_method', 'credit'),
             ])->save();
+            // A discount the office gave on the bill it made beforehand stays, up to what is billed.
+            if ($invoice->discount_amount > 0) {
+                $invoice->discount_amount = min($invoice->discount_amount, $service + $spare);
+            }
             $this->applyGst($invoice);
             $invoice->refreshPaymentTotals();
+            if ($prebill && $invoice->paid_amount > $invoice->total_amount) {
+                $currency = Tenant::cached($job->tenant_id)->currency ?? 'INR';
+                throw ValidationException::withMessages(['charges' => 'The customer has already paid '.Money::format($invoice->paid_amount, $currency)
+                    ." on {$invoice->invoice_number}. The bill can’t come to less than that."]);
+            }
 
             return $invoice;
         });
+    }
+
+    /** The invoice the office made before the visit, still waiting for one. */
+    public function prebill(ServiceJob $job, bool $lock = false): ?Invoice
+    {
+        return $job->invoices()->where('is_prebill', true)->when($lock, fn ($q) => $q->lockForUpdate())->reorder('id', 'desc')->first();
+    }
+
+    /** From the office's lines to the visit's. Switching GST / non-GST takes a number of the other series, as in changeBillType(). */
+    private function takeOver(Invoice $invoice, ?bool $isGst, ?bool $pricesIncludeGst, mixed $closedAt): void
+    {
+        $tenant = Tenant::cached($invoice->tenant_id);
+        $gst = $isGst ?? (bool) $invoice->is_gst;
+        if ($gst && ! $tenant->gstin) {
+            throw ValidationException::withMessages(['is_gst' => 'Add your GSTIN under Settings → Company to issue GST bills.']);
+        }
+        $invoice->items()->delete();
+        if (DocumentNumber::invoiceSeries($tenant, (bool) $invoice->is_gst) !== DocumentNumber::invoiceSeries($tenant, $gst)) {
+            $invoice->invoice_number = DocumentNumber::invoice($tenant, $gst);
+        }
+        $invoice->fill([
+            'is_prebill' => false,
+            'is_gst' => $gst,
+            'prices_include_gst' => $pricesIncludeGst ?? $invoice->prices_include_gst,
+            'generated_at' => $closedAt ?? now(),
+        ])->save();
     }
 
     /**
@@ -294,12 +340,15 @@ class InvoiceService
     private function jobLines(HasMany $visits, Tenant $tenant): array
     {
         $visits = $visits->where('status', '!=', 'in_progress')
-            ->with(['actionTaken', 'inventoryUsage.item'])->orderBy('id')->get();
+            ->with(['actionTaken', 'inventoryUsage.item', 'charges.item'])->orderBy('id')->get();
 
         return $visits->flatMap(fn (JobVisit $visit) => $this->visitLines($visit, $tenant, (int) $visit->labour_charge, (int) $visit->spare_charge))->all();
     }
 
-    /** One visit's bill lines at the given charges: service, each part used, and any spare charge beyond the parts. */
+    /**
+     * One visit's bill lines at the given charges: each charge (one "Service charge" line for a visit billed as a
+     * single amount), each part used, and any spare charge beyond the parts.
+     */
     private function visitLines(JobVisit $visit, Tenant $tenant, int $labour, int $spare): array
     {
         $sac = (string) $tenant->setting('gst.service_sac', '998719');
@@ -308,7 +357,13 @@ class InvoiceService
         $part = fn ($item) => ['hsn' => $item?->hsn_code, 'uom' => $item?->unit_of_measure, 'gst_rate' => $item?->gst_rate !== null ? (float) $item->gst_rate : $partRate];
 
         $lines = [];
-        if ($labour !== 0) {
+        $charges = $visit->charges->where('type', 'service');
+        if ($charges->isNotEmpty() && (int) $charges->sum('total_price') === $labour) {
+            foreach ($charges->where('total_price', '>', 0) as $charge) {
+                $lines[] = ['type' => 'service', 'description' => $charge->description, 'qty' => (float) $charge->quantity, 'gross' => (int) $charge->total_price,
+                    'hsn' => $sac, 'gst_rate' => $serviceRate];
+            }
+        } elseif ($labour !== 0) {
             $lines[] = ['type' => 'service', 'description' => 'Service charge'.($visit->actionTaken ? ' – '.$visit->actionTaken->name : ''),
                 'qty' => 1, 'gross' => $labour, 'hsn' => $sac, 'gst_rate' => $serviceRate];
         }
@@ -316,7 +371,14 @@ class InvoiceService
             $lines[] = ['type' => 'part', 'description' => trim(($usage->item?->name ?? 'Spare part').' '.($usage->item?->code ? "({$usage->item->code})" : '')),
                 'qty' => (float) $usage->quantity, 'gross' => (int) $usage->total_price] + $part($usage->item);
         }
-        $adjustment = $spare - (int) $visit->inventoryUsage->sum('total_price');
+        $typed = $visit->charges->where('type', 'part');
+        // Auto-closed with parts on it: they were entered but never charged, so they aren't on the bill.
+        $typed = $visit->auto_closed && $spare === 0 ? $typed->take(0) : $typed;
+        foreach ($typed as $charge) {
+            $lines[] = ['type' => 'part', 'description' => $charge->description.($charge->under_warranty && ! $charge->total_price ? ' (under warranty)' : ''),
+                'qty' => (float) $charge->quantity, 'gross' => (int) $charge->total_price] + $part($charge->item);
+        }
+        $adjustment = $spare - (int) $visit->inventoryUsage->sum('total_price') - (int) $typed->sum('total_price');
         if ($adjustment !== 0) {
             $lines[] = ['type' => 'part', 'description' => 'Spare charge adjustment', 'qty' => 1, 'gross' => $adjustment, 'hsn' => null, 'gst_rate' => $partRate];
         }
@@ -330,21 +392,32 @@ class InvoiceService
      * An existing bill keeps its own GST / non-GST and inclusive / exclusive; a new one takes the choices
      * given, else Settings → GST. What is due includes what is still owed on the job's other bills.
      *
+     * $charges: the bill's charge lines as typed (VisitBillService::chargeLines); their total is the labour charge.
+     *
      * @return array{is_gst: bool, prices_include_gst: bool, visit_charges: int, visit_tax: int, total: int, tax: int, paid: int, due: int}
      */
-    public function previewForVisit(JobVisit $visit, int $labour, ?int $spare, ?bool $isGst, ?bool $pricesIncludeGst, bool $newBill = false): array
+    public function previewForVisit(JobVisit $visit, int $labour, ?int $spare, ?bool $isGst, ?bool $pricesIncludeGst, bool $newBill = false, ?array $charges = null): array
     {
         $tenant = Tenant::cached($visit->tenant_id);
-        $visit->loadMissing(['actionTaken', 'inventoryUsage.item', 'job']);
+        $visit->loadMissing(['actionTaken', 'inventoryUsage.item', 'charges.item', 'job']);
         $job = $visit->job;
+        if ($charges !== null) {
+            $labour = (int) array_sum(array_column($charges, 'total_price'));
+            $visit->setRelation('charges', $visit->charges->where('type', 'part')
+                ->concat(array_map(fn ($c) => new VisitCharge(['type' => 'service'] + $c), $charges))->values());
+        }
         // As syncForJob() will choose: the bill from the job's visits, else a new one.
-        $invoice = $newBill ? null : $job->invoice()->whereDoesntHave('items')->first();
-        $spare ??= (int) $visit->inventoryUsage->sum('total_price');
+        $prebill = $this->prebill($job);
+        $invoice = $prebill ?? ($newBill ? null : $job->invoice()->whereDoesntHave('items')->first());
+        $spare ??= $visit->spareTotal();
 
-        $gst = (bool) $tenant->gstin && ($invoice ? (bool) $invoice->is_gst : ($isGst ?? $this->startsAsGst($tenant, 'job_bills')));
-        $inclusive = $invoice ? $invoice->prices_include_gst !== false : ($pricesIncludeGst ?? $this->jobPricesIncludeGst($tenant));
-        $discount = (int) ($invoice?->discount_amount ?? 0);
-        $earlier = $invoice ? $this->jobLines($job->visits()->where('invoice_id', $invoice->id), $tenant) : [];
+        // The technician picks the type of a new bill, and of one made beforehand; a bill already given out keeps its own.
+        $ownType = $invoice && ! $prebill;
+        $gst = (bool) $tenant->gstin && ($ownType ? (bool) $invoice->is_gst : ($isGst ?? ($prebill ? (bool) $prebill->is_gst : $this->startsAsGst($tenant, 'job_bills'))));
+        $inclusive = $ownType ? $invoice->prices_include_gst !== false
+            : ($pricesIncludeGst ?? ($prebill ? $prebill->prices_include_gst !== false : $this->jobPricesIncludeGst($tenant)));
+        $discount = min((int) ($invoice?->discount_amount ?? 0), $labour + $spare + ($ownType ? (int) $invoice->total_service_charge + (int) $invoice->total_spare_charge : 0));
+        $earlier = $ownType ? $this->jobLines($job->visits()->where('invoice_id', $invoice->id), $tenant) : [];
         $lines = [...$earlier, ...$this->visitLines($visit, $tenant, $labour, $spare)];
 
         $total = (int) array_sum(array_column($lines, 'gross')) - $discount;
@@ -366,6 +439,7 @@ class InvoiceService
             'prices_include_gst' => $inclusive,
             'visit_charges' => $labour + $spare,
             'visit_tax' => $visitTax,
+            'discount' => $discount,
             'total' => $total,
             'tax' => $tax,
             'paid' => $paid,

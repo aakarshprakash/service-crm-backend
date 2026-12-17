@@ -184,7 +184,7 @@ class JobController extends Controller
     {
         $user = $request->user();
         // by_office: the office made or edited it, so a visit's charges go on another bill.
-        $bill = fn ($q) => $q->withExists('items as by_office')->with('payments.collector:id,name');
+        $bill = fn ($q) => $q->withExists('items as by_office')->with('payments.collector:id,name', 'items:id,invoice_id,type,item_id,description,hsn_code,quantity,unit_price,gst_rate,total');
         $job = ServiceJob::with([
             // A technician's timeline holds what they did, plus the notes the office wrote for them. The office's own
             // activity (assigning, edits, parts, photos…) and other technicians' entries stay with the office.
@@ -194,7 +194,7 @@ class JobController extends Controller
             'customerProduct.product.brand:id,name', 'customerProduct.product.category:id,name', 'customerProduct.dealer:id,name', 'customerProduct.brand:id,name', 'customerProduct.category:id,name',
             'technician:id,name,phone', 'creator:id,name', 'cancelRequester:id,name', 'feedbackTaker:id,name',
             'visits.technician:id,name', 'visits.actionTaken:id,name', 'visits.assistedStaff:id,name',
-            'visits.inventoryUsage.item:id,code,name,type,unit_of_measure',
+            'visits.inventoryUsage.item:id,code,name,type,unit_of_measure', 'visits.charges',
             'images', 'voiceNotes.uploader:id,name', 'statusHistory.user:id,name', 'parts',
             'invoice' => $bill, 'invoices' => $bill, 'review', 'parent:id,crm_call_id,status', 'followUps:id,parent_job_id,crm_call_id,status,scheduled_at',
         ])->findOrFail($id);

@@ -2,18 +2,21 @@
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Enums\JobStatus;
 use App\Http\Controllers\Controller;
 use App\Models\Invoice;
 use App\Models\ServiceJob;
 use App\Rules\Gstin;
 use App\Services\InvoiceService;
 use App\Services\JobService;
+use App\Services\VisitBillService;
 use App\Services\WalkInBillService;
 use App\Support\Money;
 use App\Support\TenantContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 /** Counter bills for walk-in customers (repairs at the service centre, parts sold over the counter). */
 class WalkInBillController extends Controller
@@ -39,6 +42,44 @@ class WalkInBillController extends Controller
         app(JobService::class)->addNote($job, "Invoice {$invoice->invoice_number} made by the office{$for} for ".Money::format((int) $invoice->total_amount).".", $request->user());
 
         return $this->created($invoice, "Invoice {$invoice->invoice_number} created.");
+    }
+
+    /** An unpaid invoice made before the visit: the technician's bill starts with its lines. */
+    public function storePrebill(Request $request, int $id): JsonResponse
+    {
+        $job = ServiceJob::findOrFail($id);
+        $invoice = $this->bills->createPrebill($job, $request->validate($this->prebillRules($request), $this->messages()), $request->user());
+        app(JobService::class)->addNote($job, "Invoice {$invoice->invoice_number} made before the visit for ".Money::format((int) $invoice->total_amount).'. The technician’s bill starts with it.', $request->user());
+
+        return $this->created($invoice, "Invoice {$invoice->invoice_number} is ready for the visit.");
+    }
+
+    public function updatePrebill(Request $request, int $id): JsonResponse
+    {
+        $invoice = $this->bills->updatePrebill(ServiceJob::findOrFail($id), $request->validate($this->prebillRules($request), $this->messages()), $request->user());
+
+        return $this->ok($invoice, "Invoice {$invoice->invoice_number} updated.");
+    }
+
+    public function cancelPrebill(int $id, VisitBillService $bill, InvoiceService $invoices): JsonResponse
+    {
+        $job = ServiceJob::findOrFail($id);
+        $invoice = $invoices->prebill($job);
+        abort_unless($invoice, 404);
+        if ($job->status === JobStatus::InProgress) {
+            throw ValidationException::withMessages(['invoice' => 'The technician is already on this visit. They can change the bill in the app.']);
+        }
+        if ($invoice->paid_amount > 0) {
+            throw ValidationException::withMessages(['invoice' => 'The customer has already paid on this invoice.']);
+        }
+        $bill->voidPrebill($job, 'Cancelled by the office before the visit.');
+
+        return $this->ok(null, "Invoice {$invoice->invoice_number} cancelled. It stays in the list at zero, so the numbering has no gap.");
+    }
+
+    private function prebillRules(Request $request): array
+    {
+        return array_filter($this->rules($request), fn ($k) => in_array(strtok($k, '.'), ['branch_id', 'items', 'discount', 'notes', 'is_gst', 'prices_include_gst'], true), ARRAY_FILTER_USE_KEY);
     }
 
     /** Edit any bill's date, lines, discount and note, while Settings → Preferences → Edit invoices is on. */

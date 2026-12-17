@@ -856,7 +856,7 @@ class ReportService
     {
         $visits = JobVisit::with([
             'job:id,crm_call_id,customer_id,branch_id,complaint_type_id,status', 'job.customer:id,name,phone', 'job.branch:id,name',
-            'job.complaintType:id,name', 'technician:id,name', 'actionTaken:id,name', 'inventoryUsage.item:id,name,unit_of_measure',
+            'job.complaintType:id,name', 'technician:id,name', 'actionTaken:id,name', 'inventoryUsage.item:id,name,unit_of_measure', 'charges',
             'payments' => fn ($q) => $q->where('status', 'success'),
         ])
             ->whereNotNull('end_time')
@@ -879,7 +879,8 @@ class ReportService
             'duration' => $v->duration_seconds ? (int) round($v->duration_seconds / 60) : null,
             'visit_status' => ucfirst($v->status),
             'action_taken' => $v->actionTaken?->name,
-            'items_used' => $v->inventoryUsage->map(fn ($u) => $u->item?->name.' × '.rtrim(rtrim(number_format($u->quantity, 3, '.', ''), '0'), '.').' '.$u->item?->unit_of_measure)->implode('; '),
+            'items_used' => $v->inventoryUsage->map(fn ($u) => $u->item?->name.' × '.rtrim(rtrim(number_format($u->quantity, 3, '.', ''), '0'), '.').' '.$u->item?->unit_of_measure)
+                ->concat($v->charges->where('type', 'part')->map(fn ($c) => $c->description.' × '.rtrim(rtrim(number_format($c->quantity, 3, '.', ''), '0'), '.')))->implode('; '),
             'labour' => $v->labour_charge,
             'spare' => $v->spare_charge,
             'total' => $v->total_charge,

@@ -37,6 +37,12 @@ class JobVisit extends Model
         ];
     }
 
+    /** What the visit's spare parts come to: from stock, and typed in by name. */
+    public function spareTotal(): int
+    {
+        return (int) $this->inventoryUsage()->sum('total_price') + (int) $this->charges()->where('type', 'part')->sum('total_price');
+    }
+
     public function isOpen(): bool
     {
         return $this->status === 'in_progress';
@@ -70,6 +76,12 @@ class JobVisit extends Model
     public function inventoryUsage(): HasMany
     {
         return $this->hasMany(JobInventoryUsage::class, 'job_visit_id');
+    }
+
+    /** Bill lines that don't come from stock: charges, and spare parts typed in by name. */
+    public function charges(): HasMany
+    {
+        return $this->hasMany(VisitCharge::class, 'job_visit_id')->orderBy('id');
     }
 
     public function voiceNotes(): HasMany

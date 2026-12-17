@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Enums\JobStatus;
 use App\Models\Branch;
 use App\Models\Customer;
 use App\Models\InventoryItem;
@@ -52,6 +53,49 @@ class WalkInBillService
         });
     }
 
+    /**
+     * An unpaid invoice made before the visit (Settings → Preferences → Jobs). The technician's bill starts with its
+     * lines, and closing the visit turns it into the visit's bill. One at a time, and only while a visit can follow.
+     */
+    public function createPrebill(ServiceJob $job, array $data, User $by): Invoice
+    {
+        if (! Tenant::cached($job->tenant_id)->setting('jobs.pre_invoice')) {
+            throw ValidationException::withMessages(['invoice' => 'Invoices before the visit are switched off. An admin can switch them on under Settings → Preferences.']);
+        }
+
+        return DB::transaction(function () use ($job, $data, $by) {
+            $job = ServiceJob::whereKey($job->id)->lockForUpdate()->firstOrFail();
+            if ($job->status->isFinal() || in_array($job->status, [JobStatus::InProgress, JobStatus::CancelRequested], true)) {
+                throw ValidationException::withMessages(['invoice' => $job->status === JobStatus::InProgress
+                    ? 'The technician is already on this visit. Their bill is made when they close it.'
+                    : 'This job is '.str_replace('_', ' ', $job->status->value).', so there is no visit to prepare an invoice for.']);
+            }
+            if ($existing = $this->invoices->prebill($job)) {
+                throw ValidationException::withMessages(['invoice' => "{$existing->invoice_number} is already waiting for the next visit."]);
+            }
+
+            return $this->create(['customer_id' => $job->customer_id, 'branch_id' => $data['branch_id'] ?? $job->branch_id, 'prebill' => true]
+                + array_intersect_key($data, array_flip(['items', 'discount', 'notes', 'is_gst', 'prices_include_gst'])), $by, $job);
+        });
+    }
+
+    /** Change the lines of an invoice made before the visit, while it waits. Nothing has been used or given out yet. */
+    public function updatePrebill(ServiceJob $job, array $data, User $by): Invoice
+    {
+        return DB::transaction(function () use ($job, $data, $by) {
+            $invoice = $this->invoices->prebill($job, true);
+            if (! $invoice) {
+                throw ValidationException::withMessages(['invoice' => 'There is no invoice waiting for the visit.']);
+            }
+            if ($job->fresh()->status === JobStatus::InProgress) {
+                throw ValidationException::withMessages(['invoice' => 'The technician is already on this visit, with these lines. They can change them in the app.']);
+            }
+            $tz = Tenant::cached($invoice->tenant_id)->timezone;
+
+            return $this->update($invoice, ['invoice_date' => ($invoice->generated_at ?? now())->copy()->timezone($tz)->toDateString()] + $data, $by);
+        });
+    }
+
     /** The job's technician: the one assigned, else whoever made its latest visit. */
     public function technicianOf(ServiceJob $job): User
     {
@@ -92,6 +136,7 @@ class WalkInBillService
             $invoice = Invoice::create([
                 'job_id' => $job?->id,
                 'source' => $job ? 'job' : 'walk_in',
+                'is_prebill' => $job && ! empty($data['prebill']),
                 'customer_id' => $customer->id,
                 'branch_id' => $branchId,
                 'invoice_number' => DocumentNumber::invoice($tenant, (bool) $isGst),
@@ -239,7 +284,8 @@ class WalkInBillService
                 'invoice_id' => $invoice->id, 'type' => $l['type'], 'item_id' => $l['item']?->id,
                 'description' => mb_substr($l['description'], 0, 200), 'hsn_code' => $l['hsn_code'], 'quantity' => $l['qty'], 'unit_price' => $l['price'], 'gst_rate' => $l['gst_rate'], 'total' => $l['total'],
             ]);
-            if ($l['item'] && $l['item']->type !== 'common') {
+            // A bill made before the visit takes nothing out yet: the visit does, when the part is used.
+            if ($l['item'] && $l['item']->type !== 'common' && ! $invoice->is_prebill) {
                 // Common items aren't stock-tracked, so there's nothing to take out.
                 $this->inventory->sellForInvoice($invoice->id, $l['item'], $branchId, $l['qty'], $by->id);
             }

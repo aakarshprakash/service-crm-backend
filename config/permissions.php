@@ -77,6 +77,7 @@ return [
     'payments.edit' => ['admin', 'accountant'], // correct a receipt's day, collector or method
     'invoices.change_bill_type' => ['admin', 'accountant'], // GST / non-GST on an existing bill
     'invoices.create_for_job' => ['admin', 'accountant'], // bill a job the technician closed without charges
+    'invoices.prebill' => [...$staff, 'head_engineer', 'service_tracker'], // an unpaid invoice before the visit, once switched on in Settings
     'invoices.edit' => ['admin', 'accountant'], // change a bill's date, lines, discount and note, while switched on in Settings
 
     'cash.submit' => ['technician', 'admin'],     // admin can force-close for an unavailable technician

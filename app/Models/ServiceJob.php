@@ -345,6 +345,8 @@ class ServiceJob extends Model
     public function invoice(): HasOne
     {
         return $this->hasOne(Invoice::class, 'job_id')
+            // Made before the visit (Settings): the visit's charges go on it.
+            ->orderByDesc('is_prebill')
             ->orderByRaw('exists(select 1 from invoice_items where invoice_items.invoice_id = invoices.id)')->orderByDesc('id');
     }
 

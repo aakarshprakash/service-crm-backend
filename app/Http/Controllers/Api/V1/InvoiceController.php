@@ -108,7 +108,7 @@ class InvoiceController extends Controller
             // A bill made from visits: only the visits on it. The office's own bill has lines instead; its visits say who went and when.
             'job.visits' => fn ($q) => $q->where('status', '!=', 'in_progress')
                 ->unless(InvoiceItem::where('invoice_id', $id)->exists(), fn ($q) => $q->where('invoice_id', $id)),
-            'job.visits.actionTaken:id,name', 'job.visits.technician:id,name', 'job.visits.inventoryUsage.item:id,code,name,unit_of_measure,hsn_code',
+            'job.visits.actionTaken:id,name', 'job.visits.technician:id,name', 'job.visits.inventoryUsage.item:id,code,name,unit_of_measure,hsn_code', 'job.visits.charges',
         ])->findOrFail($id);
 
         $data = $invoice->toArray();

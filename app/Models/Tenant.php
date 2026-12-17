@@ -69,6 +69,10 @@ class Tenant extends Model
             'require_signature' => false, 'require_punch_in' => true, 'age_warning' => 3, 'age_old' => 7, 'age_critical' => 14,
             'resume_needs_approval' => true, 'auto_close_visits_at' => null, 'tech_hide_closed_after_days' => 2,
             'tech_keep_until_feedback' => true, 'manual_status' => false, 'approvals_alert' => true,
+            // blink_unassigned: jobs with no technician blink in the Jobs list.
+            // pre_invoice: the office can make an unpaid invoice before the visit; the technician's bill starts with it.
+            // prefill_parts: parts ordered for the job that have arrived are already on the technician's Spare parts step.
+            'blink_unassigned' => true, 'pre_invoice' => false, 'prefill_parts' => false,
         ],
         // What the technician app shows. show_leave: the leave card (balances, apply) on the Me tab.
         // gst_bills: technicians may make GST bills when closing a visit; off = their bills are always non-GST.

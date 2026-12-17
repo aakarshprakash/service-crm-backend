@@ -98,7 +98,8 @@ class DayEndService
                 }
                 $job = ServiceJob::whereKey($visit->job_id)->lockForUpdate()->firstOrFail();
                 $end = $cut->utc();
-                // Photos, voice notes and parts stay with the visit; nothing is billed until someone finishes the job.
+                // Photos, voice notes and parts stay with the visit; nothing is billed until someone finishes the job
+                // (bill lines entered so far move to the next visit: VisitBillService::prefill).
                 $visit->fill([
                     'status' => 'pending',
                     'auto_closed' => true,

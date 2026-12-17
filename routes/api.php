@@ -185,6 +185,10 @@ Route::prefix('v1')->group(function () {
             Route::get('jobs/{id}/photos.zip', [JobController::class, 'photosZip'])->whereNumber('id')->middleware('throttle:exports');
             Route::post('jobs/{id}/feedback', [JobController::class, 'feedback'])->whereNumber('id')->middleware('throttle:30,1');
             Route::post('jobs/{id}/invoice', [WalkInBillController::class, 'storeForJob'])->whereNumber('id')->middleware(['can:invoices.create_for_job', 'throttle:30,1']);
+            // Made before the visit, for the technician's bill to start from (Settings → Preferences → Jobs).
+            Route::post('jobs/{id}/pre-invoice', [WalkInBillController::class, 'storePrebill'])->whereNumber('id')->middleware(['can:invoices.prebill', 'throttle:30,1']);
+            Route::patch('jobs/{id}/pre-invoice', [WalkInBillController::class, 'updatePrebill'])->whereNumber('id')->middleware(['can:invoices.prebill', 'throttle:30,1']);
+            Route::delete('jobs/{id}/pre-invoice', [WalkInBillController::class, 'cancelPrebill'])->whereNumber('id')->middleware(['can:invoices.prebill', 'throttle:30,1']);
             Route::post('jobs/{id}/notes', [JobController::class, 'addNote'])->whereNumber('id')->middleware('throttle:30,1');
         });
         Route::middleware('can:jobs.approve_cancel')->group(function () {
@@ -238,6 +242,10 @@ Route::prefix('v1')->group(function () {
             Route::delete('visits/{id}/images/{imageId}', [VisitController::class, 'deleteImage'])->whereNumber(['id', 'imageId']);
             Route::post('visits/{id}/spares', [VisitController::class, 'addSpare'])->whereNumber('id');
             Route::delete('visits/{id}/spares/{usageId}', [VisitController::class, 'removeSpare'])->whereNumber(['id', 'usageId']);
+            Route::post('visits/{id}/parts', [VisitController::class, 'addPart'])->whereNumber('id');
+            Route::patch('visits/{id}/parts/{partId}', [VisitController::class, 'updatePart'])->whereNumber(['id', 'partId']);
+            Route::delete('visits/{id}/parts/{partId}', [VisitController::class, 'removePart'])->whereNumber(['id', 'partId']);
+            Route::put('visits/{id}/charges', [VisitController::class, 'saveCharges'])->whereNumber('id');
             Route::post('visits/{id}/bill-preview', [VisitController::class, 'billPreview'])->whereNumber('id')->middleware('throttle:120,1');
             Route::post('visits/{id}/complete', [VisitController::class, 'complete'])->whereNumber('id');
             Route::post('invoices/{id}/collect', [InvoiceController::class, 'collect'])->whereNumber('id');

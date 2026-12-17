@@ -34,6 +34,7 @@ class VisitService
         private InvoiceService $invoices,
         private PaymentService $payments,
         private NotificationService $notifications,
+        private VisitBillService $bill,
     ) {}
 
     public function start(ServiceJob $job, User $technician, array $data): JobVisit
@@ -78,6 +79,7 @@ class VisitService
             ]);
 
             $this->carryOver($job, $visit);
+            $this->bill->prefill($visit, $job, $technician);
 
             $job->service_type = $data['service_type'];
             // The go-ahead covers this one visit: left pending again, the next one needs another.
@@ -415,9 +417,23 @@ class VisitService
             $this->ensureOpen($visit);
             $job = ServiceJob::whereKey($visit->job_id)->lockForUpdate()->firstOrFail();
 
-            $usageTotal = (int) $visit->inventoryUsage()->sum('total_price');
-            $labour = (int) ($data['labour_charge'] ?? 0);
-            $spare = array_key_exists('spare_charge', $data) && $data['spare_charge'] !== null ? (int) $data['spare_charge'] : $usageTotal;
+            // Nothing is billed on a job being cancelled: charges filled in or typed go with the request. Parts taken
+            // from stock are sent back by the technician first (below), so the stock stays right.
+            if ($status === 'cancelled') {
+                $visit->charges()->delete();
+            }
+            if (isset($data['charges']) && $status !== 'cancelled') {
+                // The bill as lines: the visit's charges are these, and its spares are the parts on it.
+                $labour = $this->bill->saveCharges($visit, $data['charges']);
+                $spare = $visit->spareTotal();
+            } else {
+                // App versions from before bill lines send one amount for each.
+                $labour = (int) ($data['labour_charge'] ?? 0);
+                $spare = isset($data['spare_charge']) ? (int) $data['spare_charge'] : $visit->spareTotal();
+                if ($labour !== (int) $visit->charges()->where('type', 'service')->sum('total_price')) {
+                    $visit->charges()->where('type', 'service')->delete();
+                }
+            }
             $method = $data['payment_method'] ?? null;
             $collect = (int) ($data['amount_collected'] ?? 0);
 
@@ -460,7 +476,8 @@ class VisitService
                 'end_lng' => $data['lng'] ?? null,
             ])->save();
 
-            // The customer usually gives this code once the work is done.
+            // The customer usually gives this code once the work is done. The app asks for it only on a completed visit;
+            // one typed in an older version is kept whatever the result.
             if (! empty($data['customer_satisfaction_code'])) {
                 $job->customer_satisfaction_code = $data['customer_satisfaction_code'];
             }
@@ -481,7 +498,7 @@ class VisitService
             // The technician's choice goes in when the bill is made, so it is numbered in the right series. GST
             // inclusive / exclusive works the same way: chosen once, with the new bill.
             $choice = fn (string $key) => isset($data[$key]) ? (bool) $data[$key] : null;
-            $invoice = $this->invoices->syncForJob($job, $choice('is_gst'), $choice('prices_include_gst'), (bool) ($data['new_invoice'] ?? false));
+            $invoice = $status === 'cancelled' ? $job->invoice()->first() : $this->invoices->syncForJob($job, $choice('is_gst'), $choice('prices_include_gst'), (bool) ($data['new_invoice'] ?? false));
 
             $payments = [];
             if ($collect > 0) {

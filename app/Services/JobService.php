@@ -393,6 +393,9 @@ class JobService
                 'resume_requested_at' => null,
                 'resume_request_note' => null,
             ])->save();
+            if ($to === JobStatus::Cancelled) {
+                app(VisitBillService::class)->voidPrebill($job);
+            }
             $this->history($job, $to, $by->id, 'Status changed by the office from '.str_replace('_', ' ', $from->value).": $reason");
             if ($to === JobStatus::Pending) {
                 $this->grantResume($job, $by);
@@ -445,6 +448,7 @@ class JobService
         }
         if ($to === JobStatus::Cancelled) {
             $job->cancelled_at = now();
+            app(VisitBillService::class)->voidPrebill($job);
         }
         $job->save();
         $this->history($job, $to, $userId, $remarks);
