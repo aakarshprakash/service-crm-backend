@@ -4,7 +4,7 @@
 return [
     'custom' => [
         'phone' => ['regex' => 'Enter a valid phone number, e.g. 9876543210.'],
-        'alternate_phone' => ['regex' => 'Enter a valid phone number, e.g. 9876543210.'],
+        'alt_phone' => ['regex' => 'Enter a valid phone number, e.g. 9876543210.'],
         'email' => ['email' => 'Enter a valid email address, e.g. name@example.com.'],
     ],
     'attributes' => [

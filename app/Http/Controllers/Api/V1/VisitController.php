@@ -19,6 +19,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 /**
@@ -92,6 +93,23 @@ class VisitController extends Controller
         $job = $this->visits->requestCancel(ServiceJob::findOrFail($jobId), $request->user(), trim($data['reason']));
 
         return $this->ok($job, 'Sent to the office for approval.');
+    }
+
+    /** The customer's second number, as given to the technician: the one customer detail besides the location they may save. */
+    public function alternateNumber(Request $request, int $jobId): JsonResponse
+    {
+        $data = $request->validate(['alt_phone' => ['required', 'string', 'regex:/^\+?[0-9]{10,15}$/']], ['alt_phone.required' => 'Enter the phone number.']);
+        $job = ServiceJob::with('customer')->where('assigned_technician_id', $request->user()->id)->findOrFail($jobId);
+        if ($job->status->isFinal()) {
+            throw ValidationException::withMessages(['job' => 'This job is closed.']);
+        }
+        $lastTen = fn (?string $number) => substr(preg_replace('/\D/', '', (string) $number), -10);
+        if ($lastTen($data['alt_phone']) === $lastTen($job->customer->phone)) {
+            throw ValidationException::withMessages(['alt_phone' => 'This is already the customer’s main number. Enter a different one.']);
+        }
+        $job->customer->update($data);
+
+        return $this->ok($job->customer->only(['id', 'alt_phone']), 'Alternate number saved.');
     }
 
     /** Asking the office for the go-ahead on a job I left pending. */

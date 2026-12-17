@@ -234,6 +234,7 @@ Route::prefix('v1')->group(function () {
             Route::post('jobs/{id}/cancel-request', [VisitController::class, 'requestCancel'])->whereNumber('id');
             Route::post('jobs/{id}/resume-request', [VisitController::class, 'requestResume'])->whereNumber('id')->middleware('throttle:10,1');
             Route::post('jobs/{id}/customer-location', [JobLocationController::class, 'fromJob'])->whereNumber('id');
+            Route::post('jobs/{id}/alternate-number', [VisitController::class, 'alternateNumber'])->whereNumber('id');
             Route::get('my/parts', [VisitController::class, 'myParts']);
             Route::get('visits/active', [VisitController::class, 'active']);
             Route::get('visits/{id}', [VisitController::class, 'show'])->whereNumber('id');
