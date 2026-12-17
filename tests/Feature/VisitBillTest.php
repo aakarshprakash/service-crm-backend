@@ -255,4 +255,24 @@ class VisitBillTest extends TestCase
     {
         return (float) $this->inTenant($this->tenant, fn () => InventoryStock::where('item_id', $item->id)->sum('quantity_available'));
     }
+
+    public function test_the_invoice_is_shared_with_the_jobs_details_and_a_public_pdf_link(): void
+    {
+        $job = $this->job();
+        $visit = $this->start($job->id);
+        $id = $this->close($visit['id'], ['charges' => [['description' => 'Service charge', 'unit_price' => 80000]], 'payment_method' => 'cash', 'amount_collected' => 50000])
+            ->assertOk()->json('data.invoice.id');
+
+        $data = $this->getJson("/api/v1/invoices/{$id}/share")->assertOk()->json('data');
+        $this->assertStringContainsString($job->fresh()->crm_call_id, $data['message']);
+        $this->assertStringContainsString($this->invoice($id)->invoice_number, $data['message']);
+        $this->assertMatchesRegularExpression('/Total: .*800.*\nPaid: .*500.*\nBalance: .*300/', $data['message']);
+        $this->assertMatchesRegularExpression('/^\d{11,}$/', $data['phone']);
+        $this->forgetGuards();
+        $this->get(parse_url($data['pdf_link'], PHP_URL_PATH))->assertOk()->assertHeader('content-type', 'application/pdf');
+
+        // Another company's technician can't read it.
+        ['tenant' => $other] = $this->makeTenant('other');
+        $this->as($this->makeUser($other, Role::Technician))->getJson("/api/v1/invoices/{$id}/share")->assertNotFound();
+    }
 }

@@ -120,6 +120,12 @@ class InvoiceController extends Controller
         return $this->ok($data);
     }
 
+    /** The message that goes with the invoice on WhatsApp, and a link to the PDF for phones that can't attach it. */
+    public function share(Request $request, int $id): JsonResponse
+    {
+        return $this->ok($this->invoices->shareMessage($this->scoped($request)->findOrFail($id)));
+    }
+
     public function pdf(Request $request, int $id): Response
     {
         $invoice = $this->scoped($request)->findOrFail($id);

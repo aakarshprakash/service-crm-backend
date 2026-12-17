@@ -440,6 +440,7 @@ Route::prefix('v1')->group(function () {
             Route::get('invoices', [InvoiceController::class, 'index']);
             Route::get('invoices/{id}', [InvoiceController::class, 'show'])->whereNumber('id');
             Route::get('invoices/{id}/pdf', [InvoiceController::class, 'pdf'])->whereNumber('id');
+            Route::get('invoices/{id}/share', [InvoiceController::class, 'share'])->whereNumber('id');
         });
         Route::middleware('can:payments.record')->group(function () {
             Route::post('invoices/{id}/pay', [InvoiceController::class, 'recordPayment'])->whereNumber('id');

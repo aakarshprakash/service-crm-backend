@@ -447,6 +447,52 @@ class InvoiceService
         ];
     }
 
+    /**
+     * What the customer reads with the invoice: the job, what was done, and what was paid.
+     *
+     * @return array{phone: ?string, message: string, pdf_link: string, filename: string}
+     */
+    public function shareMessage(Invoice $invoice): array
+    {
+        $tenant = Tenant::cached($invoice->tenant_id);
+        $invoice->loadMissing(['customer', 'job.complaintType:id,name', 'job.customerProduct.product.brand', 'job.customerProduct.product.category', 'job.customerProduct.brand', 'job.customerProduct.category']);
+        $money = fn (int $v) => Money::format($v, $tenant->currency);
+        $job = $invoice->job;
+        $unit = $job?->customerProduct;
+        $visit = $job?->visits()->where('status', '!=', 'in_progress')->with('actionTaken:id,name', 'technician:id,name')->reorder('id', 'desc')->first();
+        $product = implode(' ', array_filter([
+            $unit?->brand?->name ?? $unit?->product?->brand?->name,
+            $unit?->category?->name ?? $unit?->product?->category?->name ?? $job?->product_category,
+            $unit?->model_no ?: $unit?->product?->model_name,
+        ]));
+
+        $blocks = [
+            ["Dear {$invoice->customer?->name},", "Thank you for choosing {$tenant->name}. Your invoice is below."],
+            array_filter([
+                $job ? "*Job {$job->crm_call_id}*" : null,
+                $job?->complaintType ? "Service: {$job->complaintType->name}" : null,
+                $product !== '' ? "Product: {$product}" : null,
+                $visit?->actionTaken ? "Work done: {$visit->actionTaken->name}" : null,
+                $visit?->end_time ? 'Date: '.$visit->end_time->copy()->timezone($tenant->timezone)->format('d M Y').($visit->technician ? ", by {$visit->technician->name}" : '') : null,
+            ]),
+            array_filter([
+                "*Invoice {$invoice->invoice_number}*",
+                'Total: '.$money((int) $invoice->total_amount),
+                'Paid: '.$money((int) $invoice->paid_amount),
+                $invoice->balance_amount > 0 ? 'Balance: '.$money((int) $invoice->balance_amount) : null,
+            ]),
+            array_filter([$tenant->phone ? "{$tenant->name}, {$tenant->phone}" : $tenant->name]),
+        ];
+        $digits = preg_replace('/\D/', '', (string) $invoice->customer?->phone);
+
+        return [
+            'phone' => $digits === '' ? null : (strlen($digits) === 10 ? "91{$digits}" : $digits),
+            'message' => implode("\n\n", array_map(fn ($b) => implode("\n", $b), array_filter($blocks))),
+            'pdf_link' => url("/api/v1/pay/{$invoice->pay_token}/pdf"),
+            'filename' => 'Invoice-'.preg_replace('/[^\w-]/', '_', $invoice->invoice_number).'.pdf',
+        ];
+    }
+
     public function payLink(Invoice $invoice): string
     {
         return rtrim(config('app.frontend_url'), '/').'/pay/'.$invoice->pay_token;
