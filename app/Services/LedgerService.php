@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\CashAdvance;
 use App\Models\CashDeposit;
 use App\Models\Expense;
+use App\Models\ExpenseClaim;
 use App\Models\Income;
 use App\Models\FundTransfer;
 use App\Models\Invoice;
@@ -408,6 +409,8 @@ class LedgerService
             ->keyBy(fn (OfficeDayClose $c) => $c->close_date->format('Y-m-d'))
             ->map(fn (OfficeDayClose $c) => $dayCloses->present($c, $latestClose));
 
+        // The staff claim an expense was approved from, so the register can open it.
+        $claims = ExpenseClaim::whereIn('expense_id', collect($expenses)->flatten(1)->pluck('id'))->pluck('id', 'expense_id');
         $sum = fn ($rows, string $b) => (int) collect($rows)->where('book', $b)->sum('amount');
         $opening = $balance;
         $grand = ['cash_in' => 0, 'bank_in' => 0, 'cash_out' => 0, 'bank_out' => 0];
@@ -432,10 +435,11 @@ class LedgerService
                 })->sortBy(fn ($g) => [$g['kind'] === 'staff' ? 0 : 1, $g['party']])->values();
 
             $out = collect($expenses[$d] ?? [])->groupBy(fn (Expense $e) => mb_strtolower(trim($e->paid_to ?: ($e->user?->name ?? ''))) ?: '~')
-                ->map(function ($rows) use ($book, $sum) {
+                ->map(function ($rows) use ($book, $sum, $claims) {
                     $first = $rows->first();
                     $lines = $rows->map(fn (Expense $e) => [
                         'expense_id' => $e->id,
+                        'claim_id' => $claims[$e->id] ?? null,
                         'user_id' => $e->user_id,
                         'user' => $e->user?->name,
                         'category' => $e->category?->name ?? 'Expense',
