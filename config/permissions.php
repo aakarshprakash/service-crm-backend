@@ -23,6 +23,7 @@ return [
 
     'dashboard.view' => $office,
     'users.view' => ['admin', 'coordinator', 'head_engineer', 'hr_executive'],
+    'users.options' => [...$office, 'technician'],                          // names for a pick list
     'users.manage' => ['admin'],
     'settings.manage' => ['admin'],
     'records.hard_delete' => ['admin'], // permanent delete of test entries, once switched on in Settings

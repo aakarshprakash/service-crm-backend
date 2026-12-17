@@ -174,6 +174,10 @@ class EmployeeService
             ['tools', 'Tools, uniform and ID card given', null],
             ['training', 'Training and introduction done', null],
         ];
+        if ($profile->stage === 'active') {
+            // For someone already working, only what their records are missing.
+            $items = array_filter($items, fn ($i) => ! in_array($i[0], ['signed_in', 'tools', 'training'], true));
+        }
         $ticks = $profile->checklist ?? [];
 
         return array_map(function (array $item) use ($ticks) {
@@ -186,7 +190,7 @@ class EmployeeService
                 // Money, jobs and company property can't be ticked away.
                 'manual' => ! $blocks, 'detail' => $item[3] ?? null, 'at' => $tick['at'] ?? null, 'by' => $tick['by'] ?? null, 'blocks' => $blocks,
             ];
-        }, $items);
+        }, array_values($items));
     }
 
     private function exitItems(User $user, EmployeeProfile $profile, callable $has): array

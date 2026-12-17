@@ -134,7 +134,7 @@ Route::prefix('v1')->group(function () {
             Route::get('users/{id}', [UserController::class, 'show'])->whereNumber('id');
             Route::get('punch-logs', [UserController::class, 'punchLogs']);
         });
-        Route::get('users/options', [UserController::class, 'options'])->middleware('can:jobs.view');
+        Route::get('users/options', [UserController::class, 'options'])->middleware('can:users.options');
         Route::middleware('can:users.manage')->group(function () {
             Route::post('users', [UserController::class, 'store']);
             Route::patch('users/{id}', [UserController::class, 'update'])->whereNumber('id');
