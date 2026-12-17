@@ -264,6 +264,9 @@ class VisitController extends Controller
             'payment_method' => ['nullable', Rule::in(['cash', 'upi', 'cheque', 'bank_transfer', 'credit', 'online'])],
             'amount_collected' => ['nullable', 'integer', 'min:0', 'max:100000000'],
             'payment_reference' => ['nullable', 'string', 'max:100'],
+            // Paid part in cash, part by UPI: how much of amount_collected was UPI.
+            'upi_amount' => ['nullable', 'integer', 'min:0'],
+            'upi_reference' => ['nullable', 'string', 'max:100'],
             'lat' => ['nullable', 'numeric', 'between:-90,90'],
             'lng' => ['nullable', 'numeric', 'between:-180,180'],
         ], [

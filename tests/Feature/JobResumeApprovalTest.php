@@ -242,7 +242,7 @@ class JobResumeApprovalTest extends TestCase
         $from = collect($day['receipts'])->keyBy('party');
         $this->assertSame('9447143028', $from[$this->tech->name]['lines'][0]['phone']);
         $this->assertSame([60000, 0], [$from[$this->tech->name]['cash'], $from[$this->tech->name]['bank']]);
-        $this->assertSame([0, 100000], [$from['Acme Admin']['cash'], $from['Acme Admin']['bank']]);
+        $this->assertSame([0, 100000], [$from['Office counter']['cash'], $from['Office counter']['bank']]);
         $this->assertCount(1, $day['payments'], 'Same person, however it was typed, is one group');
         $this->assertSame([34000, 64000], [$day['payments'][0]['cash'], $day['payments'][0]['bank']]);
         $this->assertSame($day['opening']['cash'] + 26000, $day['closing']['cash']);

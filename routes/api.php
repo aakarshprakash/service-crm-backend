@@ -423,6 +423,8 @@ Route::prefix('v1')->group(function () {
         Route::get('invoices/{id}/bill-type', [InvoiceController::class, 'billTypeOptions'])->whereNumber('id')->middleware('can:invoices.change_bill_type');
         // Editing bills: only while an admin has switched it on (with their password) under Settings → Preferences.
         Route::put('invoices/{id}', [WalkInBillController::class, 'update'])->whereNumber('id')->middleware(['can:invoices.edit', 'throttle:30,1']);
+        Route::patch('invoices/{id}/date', [WalkInBillController::class, 'updateDate'])->whereNumber('id')->middleware(['can:invoices.edit', 'throttle:30,1']);
+        Route::patch('payments/{id}', [InvoiceController::class, 'correctPayment'])->whereNumber('id')->middleware(['can:payments.edit', 'throttle:30,1']);
         Route::get('invoice-edit', [InvoiceController::class, 'editing'])->middleware('can:settings.manage');
         Route::put('invoice-edit', [InvoiceController::class, 'setEditing'])->middleware(['can:settings.manage', 'throttle:login']);
         Route::middleware('can:invoices.view')->group(function () {

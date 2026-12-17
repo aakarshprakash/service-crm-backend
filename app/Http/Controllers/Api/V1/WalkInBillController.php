@@ -47,12 +47,27 @@ class WalkInBillController extends Controller
         $invoices->assertEditable();
         $keep = ['branch_id', 'items', 'discount', 'notes'];
         $rules = array_filter($this->rules($request), fn ($k) => in_array(strtok($k, '.'), $keep, true), ARRAY_FILTER_USE_KEY);
-        $today = now(app(TenantContext::class)->tenant()->timezone)->toDateString();
-        $rules['invoice_date'] = ['required', 'date_format:Y-m-d', 'before_or_equal:'.$today];
-        $data = $request->validate($rules, $this->messages() + ['invoice_date.before_or_equal' => 'The invoice date can’t be in the future.']);
+        $rules['invoice_date'] = ['required', ...$this->pastDay()];
+        $data = $request->validate($rules, $this->messages());
         $invoice = $this->bills->update(Invoice::findOrFail($id), $data, $request->user());
 
         return $this->ok($invoice, "Invoice {$invoice->invoice_number} updated.");
+    }
+
+    /** Only the bill's day, without reopening its lines. Same switch as editing the bill. */
+    public function updateDate(Request $request, int $id, InvoiceService $invoices): JsonResponse
+    {
+        $invoices->assertEditable();
+        $data = $request->validate(['invoice_date' => ['required', ...$this->pastDay()]], $this->messages());
+        $invoice = $invoices->changeDate(Invoice::findOrFail($id), $data['invoice_date']);
+
+        return $this->ok($invoice, "Invoice {$invoice->invoice_number} date saved.");
+    }
+
+    /** A calendar day up to today, in the company's timezone. */
+    private function pastDay(): array
+    {
+        return ['date_format:Y-m-d', 'before_or_equal:'.now(app(TenantContext::class)->tenant()->timezone)->toDateString()];
     }
 
     private function rules(Request $request): array
@@ -87,6 +102,9 @@ class WalkInBillController extends Controller
             'is_gst' => ['nullable', 'boolean'],
             // True: the prices include GST. False: they are before GST and GST is added on top.
             'prices_include_gst' => ['nullable', 'boolean'],
+            // The day on the bill, and the day the money was received. Empty: see WalkInBillService::create().
+            'invoice_date' => ['nullable', ...$this->pastDay()],
+            'paid_on' => ['nullable', ...$this->pastDay()],
             'payment_method' => ['nullable', Rule::in(['cash', 'upi', 'cheque', 'bank_transfer', 'credit'])],
             'amount_paid' => ['nullable', 'integer', 'min:0', 'max:100000000'],
             'reference_no' => ['nullable', 'string', 'max:100', Rule::requiredIf(fn () => in_array($request->input('payment_method'), ['cheque', 'bank_transfer'], true) && (int) $request->input('amount_paid') > 0)],
@@ -99,6 +117,8 @@ class WalkInBillController extends Controller
             'customer.name.required_without' => 'Enter the customer’s name, or pick an existing customer.',
             'customer.phone.required_without' => 'Enter the customer’s phone number, or pick an existing customer.',
             'items.*.hsn_code.regex' => 'HSN code must be 4 to 8 digits.',
+            'invoice_date.before_or_equal' => 'The invoice date can’t be in the future.',
+            'paid_on.before_or_equal' => 'The day the money was received can’t be in the future.',
             'items.required' => 'Add at least one service or part.',
             'items.*.description.required_without' => 'Describe the service or part.',
             'items.*.unit_price.required_without' => 'Enter the price.',

@@ -296,12 +296,14 @@ class LedgerService
                 ->leftJoin('customers', 'customers.id', '=', 'invoices.customer_id')
                 ->leftJoin('service_jobs', 'service_jobs.id', '=', 'invoices.job_id')
                 ->leftJoin('users', 'users.id', '=', 'payments.collected_by')
+                ->leftJoin('users as enterers', 'enterers.id', '=', 'payments.entered_by')
                 ->orderBy('payments.paid_at')->orderBy('payments.id')
-                ->get(['payments.id', 'payments.paid_at', 'payments.method', 'payments.amount', 'payments.receipt_number', 'payments.reference_no', 'payments.collected_by',
+                ->get(['payments.id', 'payments.paid_at', 'payments.method', 'payments.amount', 'payments.receipt_number', 'payments.reference_no', 'payments.collected_by', 'payments.created_at', 'enterers.name as entered_by',
                     'invoices.id as invoice_id', 'invoices.invoice_number', 'invoices.source', 'customers.name as customer', 'customers.phone',
                     'service_jobs.id as job_id', 'service_jobs.crm_call_id', 'users.name as collector'])
                 ->map(function ($p) use ($tz, $book) {
                     $at = CarbonImmutable::parse($p->paid_at)->timezone($tz);
+                    $typed = CarbonImmutable::parse($p->created_at)->timezone($tz)->toDateString();
 
                     return [
                         'date' => $at->toDateString(),
@@ -321,6 +323,9 @@ class LedgerService
                             'method' => $p->method,
                             'book' => $book($p->method),
                             'amount' => (int) $p->amount,
+                            // Typed in on a later day than the money was received, and by whom.
+                            'entered_on' => $typed > $at->toDateString() ? $typed : null,
+                            'entered_by' => $p->entered_by,
                         ],
                     ];
                 });

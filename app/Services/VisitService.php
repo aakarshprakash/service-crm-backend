@@ -489,7 +489,7 @@ class VisitService
                 $invoice = $this->invoices->changeBillType($invoice, (bool) $data['is_gst']);
             }
 
-            $payment = null;
+            $payments = [];
             if ($collect > 0) {
                 if (! $invoice) {
                     throw ValidationException::withMessages(['amount_collected' => 'Nothing to collect: total charge is zero.']);
@@ -498,7 +498,7 @@ class VisitService
                     throw ValidationException::withMessages(['payment_method' => 'Select cash, UPI, cheque or bank transfer for the amount collected.']);
                 }
                 // Collections made after the day's cash close roll into the next close.
-                $payment = $this->payments->recordOffline($invoice, $collect, $method, [
+                $payments = $this->payments->recordWithUpi($invoice, $collect, $method, (int) ($data['upi_amount'] ?? 0), $data['upi_reference'] ?? null, [
                     'job_visit_id' => $visit->id,
                     'reference_no' => $data['payment_reference'] ?? null,
                     'collected_by' => $technician->id,
@@ -507,7 +507,7 @@ class VisitService
                 $invoice->refresh();
             }
 
-            return ['visit' => $visit->fresh(['actionTaken']), 'job' => $job, 'invoice' => $invoice, 'payment' => $payment];
+            return ['visit' => $visit->fresh(['actionTaken']), 'job' => $job, 'invoice' => $invoice, 'payment' => $payments[0] ?? null, 'payments' => $payments];
         });
 
         $this->notifyCompletion($result['job'], $result['invoice'], $data['payment_method'] ?? null);

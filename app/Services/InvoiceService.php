@@ -13,11 +13,13 @@ use App\Models\User;
 use App\Support\Audit;
 use App\Support\Gst;
 use App\Support\IndianStates;
+use App\Support\LocalDay;
 use App\Support\Money;
 use App\Support\QrCode;
 use App\Support\TenantContext;
 use App\Support\DocumentNumber;
 use Barryvdh\DomPDF\Facade\Pdf;
+use Carbon\CarbonInterface;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -63,7 +65,8 @@ class InvoiceService
                     'branch_id' => $job->branch_id,
                     'invoice_number' => DocumentNumber::invoice($tenant, $gst),
                     'pay_token' => Str::random(48),
-                    'generated_at' => now(),
+                    // The bill is dated the day the visit it bills was closed.
+                    'generated_at' => $visits->max('end_time') ?? now(),
                     'is_gst' => $gst,
                     'prices_include_gst' => $pricesIncludeGst ?? $this->jobPricesIncludeGst($tenant),
                 ]);
@@ -107,6 +110,29 @@ class InvoiceService
         $settings['invoice_edit'] = ['enabled' => $on, 'changed_by' => $by->id, 'changed_at' => now()->toIso8601String()];
         $tenant->update(['settings' => $settings]);
         Audit::log($on ? 'invoice_edit.enabled' : 'invoice_edit.disabled', $tenant);
+    }
+
+    /** When the job's latest visit was closed, whatever its result: the day a bill for the job belongs to. */
+    public function visitClosedAt(ServiceJob $job): ?CarbonInterface
+    {
+        return $job->visits()->where('status', '!=', 'in_progress')->whereNotNull('end_time')->latest('end_time')->first()?->end_time;
+    }
+
+    /** Move a bill to another day. Its lines, number and receipts stay as they are. */
+    public function changeDate(Invoice $invoice, string $day): Invoice
+    {
+        return DB::transaction(function () use ($invoice, $day) {
+            $invoice = Invoice::whereKey($invoice->id)->lockForUpdate()->firstOrFail();
+            $tz = Tenant::cached($invoice->tenant_id)->timezone;
+            $was = $invoice->generated_at ?? $invoice->created_at;
+            $before = $was->copy()->timezone($tz)->toDateString();
+            if ($before !== $day) {
+                $invoice->update(['generated_at' => LocalDay::at($day, $was, $tz)]);
+                Audit::log('invoice.date_changed', $invoice, ['before' => $before, 'after' => $day]);
+            }
+
+            return $invoice;
+        });
     }
 
     public function assertEditable(): void

@@ -12,6 +12,7 @@ use App\Models\Tenant;
 use App\Models\User;
 use App\Support\Audit;
 use App\Support\DocumentNumber;
+use App\Support\LocalDay;
 use App\Support\Money;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
@@ -30,7 +31,7 @@ class WalkInBillService
     /**
      * @param  array{customer_id?: int|null, customer?: array{name: string, phone: string, address?: string|null, city?: string|null, pincode?: string|null, state?: string|null, gstin?: string|null}|null, branch_id?: int|null,
      *               items: list<array{type: string, item_id?: int|null, description?: string|null, quantity: float, unit_price?: int|null}>,
-     *               discount?: int|null, notes?: string|null, payment_method?: string|null, amount_paid?: int|null, reference_no?: string|null}  $data
+     *               discount?: int|null, notes?: string|null, invoice_date?: string|null, paid_on?: string|null, payment_method?: string|null, amount_paid?: int|null, reference_no?: string|null}  $data
      */
     /**
      * The office bills a job the technician closed without charges, with the same items and settings as a
@@ -86,6 +87,11 @@ class WalkInBillService
             $pricesIncludeGst = $data['prices_include_gst']
                 ?? ($job ? $this->invoices->jobPricesIncludeGst($tenant) : $tenant->setting('gst.walkin_prices', 'include_gst') !== 'before_gst');
 
+            // The day on the bill; not given, a job's bill is dated the day its visit was closed.
+            $billedAt = CarbonImmutable::instance(! empty($data['invoice_date'])
+                ? LocalDay::at($data['invoice_date'], now(), $tenant->timezone)
+                : ($job ? $this->invoices->visitClosedAt($job) : null) ?? now());
+
             $invoice = Invoice::create([
                 'job_id' => $job?->id,
                 'source' => $job ? 'job' : 'walk_in',
@@ -102,7 +108,7 @@ class WalkInBillService
                 'notes' => $data['notes'] ?? null,
                 'created_by' => $technician?->id ?? $by->id,
                 'pay_token' => Str::random(48),
-                'generated_at' => now(),
+                'generated_at' => $billedAt,
             ]);
 
             $this->saveLines($invoice, $lines, $branchId, $by);
@@ -113,14 +119,17 @@ class WalkInBillService
             $method = $data['payment_method'] ?? null;
             $paid = (int) ($data['amount_paid'] ?? 0);
             if ($method && $method !== 'credit' && $paid > 0) {
-                // Money taken at the office counter after today's office close would miss the count.
-                // Money the technician took is with them: it reaches the office through their cash close.
-                if (! $by->isTechnician() && ! $technician) {
-                    app(OfficeDayCloseService::class)->assertOpen(null, 'amount_paid');
-                }
+                // Not given: money the technician took, or paid at the counter, is from the day of the bill. Money the
+                // office takes for a job is from today.
+                $paidAt = ! empty($data['paid_on'])
+                    ? $this->payments->receivedAt($data['paid_on'], $tenant->timezone, 'paid_on')
+                    : ($job && ! $technician ? CarbonImmutable::now() : $billedAt);
+                // Money on a day already counted would miss the count.
+                $this->payments->assertDayOpen($technician ?? $by, $paidAt, $tenant->timezone, empty($data['paid_on']) ? 'amount_paid' : 'paid_on');
                 $this->payments->recordOffline($invoice, $paid, $method, [
                     'reference_no' => $data['reference_no'] ?? null,
                     'collected_by' => $technician?->id ?? $by->id,
+                    'paid_at' => $paidAt,
                     'remarks' => $technician ? 'Collected by the technician (recorded by the office)' : ($job ? 'Collected at office' : 'Walk-in counter'),
                 ]);
             }
@@ -154,8 +163,6 @@ class WalkInBillService
             $this->saveLines($invoice, $lines, $branchId, $by);
 
             // The day changes; the time of day stays (never later than now).
-            $was = ($invoice->generated_at ?? $invoice->created_at ?? now())->timezone($tenant->timezone);
-            $at = CarbonImmutable::parse($data['invoice_date'].' '.$was->format('H:i:s'), $tenant->timezone);
             $invoice->fill([
                 'branch_id' => $branchId,
                 'total_service_charge' => $service,
@@ -163,7 +170,7 @@ class WalkInBillService
                 'discount_amount' => $discount,
                 'total_amount' => $service + $parts - $discount,
                 'notes' => $data['notes'] ?? null,
-                'generated_at' => ($at->isFuture() ? CarbonImmutable::now() : $at)->utc(),
+                'generated_at' => LocalDay::at($data['invoice_date'], $invoice->generated_at ?? $invoice->created_at ?? now(), $tenant->timezone),
             ])->save();
             $this->invoices->applyGst($invoice);
             $invoice->refreshPaymentTotals();
