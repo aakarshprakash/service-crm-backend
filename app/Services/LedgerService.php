@@ -11,8 +11,10 @@ use App\Models\Invoice;
 use App\Models\OfficeDayClose;
 use App\Models\Payment;
 use App\Models\Tenant;
+use App\Models\WalletEntry;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Accounts module (v2.1), on a simple cash basis:
@@ -108,7 +110,10 @@ class LedgerService
         $toBank = (int) FundTransfer::query()->where('direction', 'cash_to_bank')->whereBetween('transfer_date', [$from, $to])->sum('amount')
             + (int) CashDeposit::query()->where('deposited_to', 'bank')->whereBetween('deposit_date', [$from, $to])->sum('amount');
         $toCash = (int) FundTransfer::query()->where('direction', 'bank_to_cash')->whereBetween('transfer_date', [$from, $to])->sum('amount')
-            + (int) CashAdvance::query()->where('method', '!=', 'cash')->whereBetween('given_on', [$from, $to])->sum('amount');
+            + (int) CashAdvance::query()->where('method', '!=', 'cash')->whereBetween('given_on', [$from, $to])->sum('amount')
+            // Wallet money paid from the bank, less what was returned to it.
+            + (int) WalletEntry::query()->where('method', '!=', 'cash')->whereBetween('entry_date', [$from, $to])
+                ->sum(DB::raw("CASE WHEN type = 'topup' THEN amount ELSE -amount END"));
         $moved = $book === 'bank' ? $toBank - $toCash : $toCash - $toBank;
         // Office cash counts that came out short or extra are posted to the cash book.
         $counts = $book === 'cash' ? (int) OfficeDayClose::query()->whereBetween('close_date', [$from, $to])->sum('difference') : 0;
@@ -219,6 +224,18 @@ class LedgerService
             'out' => $book === 'bank' ? (int) $a->amount : 0,
         ]);
 
+        // The same for a technician's office wallet: from the bank it becomes cash they hold, and back when returned to it.
+        $wallet = $this->bankWalletEntries($from, $to)->map(fn (WalletEntry $w) => [
+            'at' => $w->entry_date->format('Y-m-d').' 12:30',
+            'type' => 'transfer',
+            'ref' => $w->reference_no,
+            'particulars' => $w->particulars(),
+            'method' => 'contra',
+            'link' => ['technician_id' => $w->technician_id],
+            'in' => $w->isTopup() === ($book === 'cash') ? $w->amount : 0,
+            'out' => $w->isTopup() === ($book === 'cash') ? 0 : $w->amount,
+        ]);
+
         // A short or extra office cash count is posted to the cash book, so the book keeps agreeing with the drawer.
         $counts = $book !== 'cash' ? collect() : $this->countDifferences($from, $to)->map(fn (OfficeDayClose $c) => [
             'at' => $c->close_date->format('Y-m-d').' 23:59',
@@ -231,7 +248,7 @@ class LedgerService
             'out' => max(0, -$c->difference),
         ]);
 
-        return $receipts->concat($manual)->concat($expenses)->concat($transfers)->concat($deposits)->concat($advances)->concat($counts)->sortBy('at')->values();
+        return $receipts->concat($manual)->concat($expenses)->concat($transfers)->concat($deposits)->concat($advances)->concat($wallet)->concat($counts)->sortBy('at')->values();
     }
 
     /** Office day closes whose count didn't match, between local dates. */
@@ -250,6 +267,13 @@ class LedgerService
     {
         return CashAdvance::query()->where('method', '!=', 'cash')->whereBetween('given_on', [$from, $to])
             ->with('technician:id,name')->orderBy('given_on')->orderBy('id')->get();
+    }
+
+    /** Wallet money paid from the bank or returned to it, between local dates. */
+    private function bankWalletEntries(string $from, string $to): Collection
+    {
+        return WalletEntry::query()->where('method', '!=', 'cash')->whereBetween('entry_date', [$from, $to])
+            ->with('technician:id,name')->orderBy('entry_date')->orderBy('id')->get();
     }
 
     /** Technicians' cash-close deposits made straight into the bank, between local dates. */
@@ -285,6 +309,7 @@ class LedgerService
         $deposits = collect();
         $handovers = collect();
         $advances = collect();
+        $wallets = collect();
         $counts = collect();
         if ($start <= $to) {
             [$utcStart, $utcEnd] = $this->books->bounds($start, $to, $tz);
@@ -364,6 +389,9 @@ class LedgerService
             // Advances to technicians: from the bank they move money into cash; in cash they only change hands.
             $advances = CashAdvance::query()->whereBetween('given_on', [$start, $to])->with('technician:id,name')->orderBy('id')->get()
                 ->groupBy(fn (CashAdvance $a) => $a->given_on->format('Y-m-d'));
+            // Their office wallets work the same way, in both directions.
+            $wallets = WalletEntry::query()->whereBetween('entry_date', [$start, $to])->with('technician:id,name')->orderBy('id')->get()
+                ->groupBy(fn (WalletEntry $w) => $w->entry_date->format('Y-m-d'));
             $counts = $this->countDifferences($start, $to)->keyBy(fn (OfficeDayClose $c) => $c->close_date->format('Y-m-d'));
         }
 
@@ -450,6 +478,16 @@ class LedgerService
                 'bank_in' => 0,
                 'cash_out' => 0,
                 'bank_out' => (int) $a->amount,
+            ]))->concat(collect($wallets[$d] ?? [])->where('method', '!=', 'cash')->map(fn (WalletEntry $w) => [
+                'transfer_id' => null,
+                'technician_id' => $w->technician_id,
+                'technician' => $w->technician?->name,
+                'particulars' => $w->particulars(),
+                'ref' => $w->reference_no,
+                'cash_in' => $w->isTopup() ? $w->amount : 0,
+                'bank_in' => $w->isTopup() ? 0 : $w->amount,
+                'cash_out' => $w->isTopup() ? 0 : $w->amount,
+                'bank_out' => $w->isTopup() ? $w->amount : 0,
             ]))->values();
 
             // The office cash count's shortfall or excess: cash only, nothing moves in the bank.
@@ -487,6 +525,14 @@ class LedgerService
                     'technician' => $a->technician?->name ?? 'Technician',
                     'amount' => (int) $a->amount,
                     'note' => $a->note,
+                ])->values()->all(),
+                // Wallet money in cash, from the drawer or back to it: it changes no total either.
+                'wallet' => collect($wallets[$d] ?? [])->where('method', 'cash')->map(fn (WalletEntry $w) => [
+                    'type' => $w->type,
+                    'technician_id' => $w->technician_id,
+                    'technician' => $w->technician?->name ?? 'Technician',
+                    'amount' => $w->amount,
+                    'note' => $w->note,
                 ])->values()->all(),
                 'handovers' => collect($handovers[$d] ?? [])->groupBy('technician_id')->map(fn ($rows) => [
                     'technician_id' => $rows->first()->technician_id,

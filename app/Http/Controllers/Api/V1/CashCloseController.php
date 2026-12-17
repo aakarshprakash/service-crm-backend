@@ -7,6 +7,7 @@ use App\Http\Controllers\Controller;
 use App\Models\CashClose;
 use App\Models\User;
 use App\Services\CashCloseService;
+use App\Services\WalletService;
 use App\Support\TenantContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -88,7 +89,7 @@ class CashCloseController extends Controller
             'is_latest' => $latest?->id === $close->id,
             'latest_close_date' => $latest?->close_date?->toDateString(),
             'latest_waiting' => $latest?->status === 'submitted',
-        ], 'payments' => $summary['payments']]);
+        ], 'payments' => $summary['payments'], 'wallet' => $summary['wallet']]);
     }
 
     /** FR-15.3 verify + discrepancy. */
@@ -136,12 +137,13 @@ class CashCloseController extends Controller
     }
 
     /** Cash in hand for every technician (accounts overview). */
-    public function overview(): JsonResponse
+    public function overview(WalletService $wallet): JsonResponse
     {
         $technicians = User::inTenant()->technicians()->where('status', '!=', 'invited')->with('branch:id,name')->orderBy('name')->get();
         // Everyone's cash and latest close in a few queries, not several per technician.
         $holding = $this->cash->cashInHandFor($technicians->pluck('id'));
         $ids = $technicians->pluck('id');
+        $wallets = $wallet->balances($ids);
         $newest = CashClose::query()->toBase()->whereIn('technician_id', $ids)->groupBy('technician_id')->selectRaw('technician_id, MAX(close_date) as close_date');
         $lastClose = CashClose::query()
             ->joinSub($newest, 'newest', fn ($j) => $j->on('newest.technician_id', '=', 'cash_closes.technician_id')->on('newest.close_date', '=', 'cash_closes.close_date'))
@@ -149,6 +151,8 @@ class CashCloseController extends Controller
         $rows = $technicians->map(fn (User $t) => [
             'technician' => ['id' => $t->id, 'name' => $t->name, 'branch' => $t->branch?->name],
             'cash_in_hand' => $holding[$t->id] ?? 0,
+            // Their office wallet, apart from the cash they hand over. Null: they never had one.
+            'wallet' => $wallets[$t->id] ?? null,
             'last_close' => $lastClose[$t->id] ?? null,
         ]);
         $pendingVerification = CashClose::where('status', 'submitted')->count();

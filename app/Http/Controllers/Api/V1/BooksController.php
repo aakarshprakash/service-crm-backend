@@ -11,6 +11,7 @@ use App\Services\CashCloseService;
 use App\Services\GeneralLedgerService;
 use App\Services\LedgerService;
 use App\Services\OfficeDayCloseService;
+use App\Services\WalletService;
 use App\Support\TenantContext;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
@@ -41,7 +42,7 @@ class BooksController extends Controller
     }
 
     /** Accounts home: this month at a glance, balances, receivables and a 6-month trend. */
-    public function overview(LedgerService $ledger, CashCloseService $cash): JsonResponse
+    public function overview(LedgerService $ledger, CashCloseService $cash, WalletService $wallet): JsonResponse
     {
         $tenant = app(TenantContext::class)->tenant();
         $now = CarbonImmutable::now($tenant->timezone);
@@ -50,6 +51,7 @@ class BooksController extends Controller
         $last = $this->books->summary($lastStart->toDateString(), $lastStart->endOfMonth()->toDateString(), $tenant->timezone);
         $receivables = $ledger->receivables();
         $withTechnicians = array_sum($cash->cashInHandFor(User::inTenant()->technicians()->where('status', 'active')->pluck('id')));
+        $inWallets = $wallet->total();
         // Newest 8 entries of the last 30 days (the whole window is read, so a busy month can't push them out).
         $recent = array_slice(array_reverse($this->books->dayBook($now->subDays(30)->toDateString(), $now->toDateString(), $tenant->timezone)), 0, 8);
 
@@ -60,12 +62,14 @@ class BooksController extends Controller
             ],
             'last_month' => ['income' => $last['income'], 'gst' => $last['gst'], 'expense' => $last['expense'], 'net' => $last['net']],
             // The cash book counts a technician's collection as cash on the day the customer paid, so the office's
-            // share is the book less what technicians still hold; otherwise that cash would be counted twice.
+            // share is the book less what technicians still hold; otherwise that cash would be counted twice. Money in
+            // their office wallets is company cash too, until an expense paid from it is approved.
             'balances' => [
-                'cash' => $ledger->balance($tenant, 'cash') - (int) $withTechnicians,
+                'cash' => $ledger->balance($tenant, 'cash') - (int) $withTechnicians - $inWallets,
                 'cash_book' => $ledger->balance($tenant, 'cash'),
                 'bank' => $ledger->balance($tenant, 'bank'),
                 'with_technicians' => (int) $withTechnicians,
+                'in_wallets' => $inWallets,
             ],
             'receivables' => ['total' => $receivables['totals']['total'], 'customers' => $receivables['customers'], 'buckets' => $receivables['totals']],
             'pending_cash_closes' => CashClose::where('status', 'submitted')->count(),
