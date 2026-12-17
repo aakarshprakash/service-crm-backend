@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
 use App\Models\Invoice;
+use App\Models\InvoiceItem;
 use App\Models\Payment;
 use App\Models\User;
 use App\Services\InvoiceService;
@@ -104,7 +105,9 @@ class InvoiceController extends Controller
         $invoice = $this->scoped($request)->with([
             'customer', 'branch:id,name', 'payments.collector:id,name', 'payments.enterer:id,name', 'creator:id,name', 'items.item:id,code,name,unit_of_measure,unit_price,gst_rate,hsn_code',
             'job:id,crm_call_id,status,customer_product_id,assigned_technician_id', 'job.technician:id,name',
-            'job.visits' => fn ($q) => $q->where('status', '!=', 'in_progress'),
+            // A bill made from visits: only the visits on it. The office's own bill has lines instead; its visits say who went and when.
+            'job.visits' => fn ($q) => $q->where('status', '!=', 'in_progress')
+                ->unless(InvoiceItem::where('invoice_id', $id)->exists(), fn ($q) => $q->where('invoice_id', $id)),
             'job.visits.actionTaken:id,name', 'job.visits.technician:id,name', 'job.visits.inventoryUsage.item:id,code,name,unit_of_measure,hsn_code',
         ])->findOrFail($id);
 

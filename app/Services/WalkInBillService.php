@@ -34,18 +34,15 @@ class WalkInBillService
      *               discount?: int|null, notes?: string|null, invoice_date?: string|null, paid_on?: string|null, payment_method?: string|null, amount_paid?: int|null, reference_no?: string|null}  $data
      */
     /**
-     * The office bills a job the technician closed without charges, with the same items and settings as a
-     * counter bill. The bill is for the job's customer and stays linked to the job.
+     * The office bills a job, with the same items and settings as a counter bill. The bill is for the job's customer
+     * and stays linked to the job, next to any bills the job already has.
      */
     public function createForJob(ServiceJob $job, array $data, User $by): Invoice
     {
         return DB::transaction(function () use ($job, $data, $by) {
-            // Locks the job so two clicks can't make two bills.
+            // Waits for a visit of this job that is closing right now. Any job status, cancelled too: the client bills
+            // e.g. a site inspection on a job that went no further.
             $job = ServiceJob::whereKey($job->id)->lockForUpdate()->firstOrFail();
-            // Any job status, cancelled too: the client bills e.g. a site inspection on a job that went no further.
-            if ($existing = Invoice::where('job_id', $job->id)->first()) {
-                throw ValidationException::withMessages(['items' => "This job already has invoice {$existing->invoice_number}."]);
-            }
 
             // The technician made the bill and took the money but forgot to record it: it goes in under their name,
             // and what they collected is cash they hold, counted in their next cash close.

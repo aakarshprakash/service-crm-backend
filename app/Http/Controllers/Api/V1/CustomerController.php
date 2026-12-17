@@ -81,7 +81,7 @@ class CustomerController extends Controller
         ])->findOrFail($id);
 
         $jobs = $customer->jobs()
-            ->with(['technician:id,name', 'complaintType:id,name', 'customerProduct.product:id,model_name,brand_id', 'customerProduct.product.brand:id,name', 'customerProduct.brand:id,name', 'customerProduct.category:id,name', 'invoice:id,job_id,invoice_number,total_amount,balance_amount,payment_status'])
+            ->with(['technician:id,name', 'complaintType:id,name', 'customerProduct.product:id,model_name,brand_id', 'customerProduct.product.brand:id,name', 'customerProduct.brand:id,name', 'customerProduct.category:id,name', 'invoices:id,job_id,invoice_number,total_amount,balance_amount,payment_status'])
             ->latest('id')->limit(100)->get();
 
         $outstanding = (int) $customer->invoices()->sum('balance_amount');

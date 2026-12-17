@@ -108,15 +108,15 @@ class HardDeleteService
 
     private function jobPreview(ServiceJob $job): array
     {
-        $job->loadCount(['visits', 'images', 'voiceNotes', 'inventoryUsage', 'followUps'])->load('invoice.payments', 'customer:id,name');
-        $payments = $job->invoice?->payments ?? collect();
+        $job->loadCount(['visits', 'images', 'voiceNotes', 'inventoryUsage', 'followUps'])->load('invoices.payments', 'customer:id,name');
+        $payments = $job->invoices->flatMap->payments;
         $lines = array_values(array_filter([
             "Job {$job->crm_call_id} for ".($job->customer?->name ?? 'the customer').', with its timeline',
             $job->visits_count ? $this->count($job->visits_count, 'visit') : null,
             $job->images_count ? $this->count($job->images_count, 'photo').' and signatures' : null,
             $job->voice_notes_count ? $this->count($job->voice_notes_count, 'voice note') : null,
             $job->inventory_usage_count ? $this->count($job->inventory_usage_count, 'part line').', put back in stock' : null,
-            $job->invoice ? "Invoice {$job->invoice->invoice_number}" : null,
+            $job->invoices->count() ? ($job->invoices->count() > 1 ? 'Invoices ' : 'Invoice ').$job->invoices->implode('invoice_number', ', ') : null,
             $payments->count() ? $this->count($payments->count(), 'receipt').' ('.$this->money((int) $payments->where('status', 'success')->sum('amount')).')' : null,
         ]));
 
@@ -134,23 +134,28 @@ class HardDeleteService
 
     private function deleteJob(ServiceJob $job, User $by): string
     {
-        $job->load(['visits:id,job_id,technician_id', 'images', 'voiceNotes', 'invoice.payments', 'inventoryUsage']);
+        $job->load(['visits:id,job_id,technician_id', 'images', 'voiceNotes', 'invoices.payments', 'inventoryUsage']);
         $technicians = $job->visits->pluck('technician_id', 'id');
 
         foreach ($job->inventoryUsage as $usage) {
             $this->returnUsage($usage, (int) ($technicians[$usage->job_visit_id] ?? $job->assigned_technician_id), $by);
         }
-        foreach ($job->invoice?->payments ?? [] as $payment) {
+        foreach ($job->invoices as $invoice) {
+            // Parts the office sold on its own bills for the job.
+            $this->inventory->returnInvoiceSales($invoice->id, "Job {$job->crm_call_id} deleted", $by->id);
+        }
+        $payments = $job->invoices->flatMap->payments;
+        foreach ($payments as $payment) {
             $this->takeOutOfCashClose($payment);
         }
         $files = [...$job->images->pluck('file_path'), ...$job->voiceNotes->pluck('file_path')];
 
         Audit::log('hard_deleted', $job, [
             'crm_call_id' => $job->crm_call_id, 'customer_id' => $job->customer_id, 'status' => $job->status->value,
-            'invoice' => $job->invoice?->invoice_number, 'invoice_total' => $job->invoice?->total_amount,
-            'receipts' => $job->invoice?->payments->map->only(['receipt_number', 'amount', 'method'])->all(),
+            'invoices' => $job->invoices->map->only(['invoice_number', 'total_amount'])->all(),
+            'receipts' => $payments->map->only(['receipt_number', 'amount', 'method'])->all(),
         ]);
-        // Visits, photos, voice notes, timeline, the invoice and its receipts go with the job (foreign keys).
+        // Visits, photos, voice notes, timeline, the invoices and their receipts go with the job (foreign keys).
         $job->delete();
         $this->removeFiles($files);
 

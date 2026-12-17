@@ -15,6 +15,7 @@ use App\Support\LocalDay;
 use App\Support\Money;
 use App\Support\TenantContext;
 use Carbon\CarbonImmutable;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -31,17 +32,63 @@ class PaymentService
 
     public function recordOffline(Invoice $invoice, int $amount, string $method, array $meta = []): Payment
     {
+        $payment = $this->record($invoice, $amount, $method, $meta);
+        $this->notifyReceived([$payment]);
+
+        return $payment;
+    }
+
+    /**
+     * One collection, with one message to the customer. $upi is the UPI part of $amount when they paid part in cash and
+     * part by UPI (a receipt for each); 0 means it was all paid by $method. What is left after $invoice is paid goes on
+     * $others, the job's other unpaid bills, in order.
+     *
+     * @param  iterable<Invoice>  $others
+     * @return list<Payment>
+     */
+    public function recordWithUpi(Invoice $invoice, int $amount, string $method, int $upi, ?string $upiReference, array $meta = [], iterable $others = []): array
+    {
+        if ($upi && ($method !== PaymentMethod::Cash->value || $upi >= $amount)) {
+            throw ValidationException::withMessages(['upi_amount' => 'The UPI part must be less than the amount, with the rest in cash.']);
+        }
+
+        $payments = DB::transaction(function () use ($invoice, $amount, $method, $upi, $upiReference, $meta, $others) {
+            // The whole amount first, so it is all recorded or none of it.
+            $bills = collect([$invoice, ...$others])->map(fn (Invoice $i) => Invoice::whereKey($i->id)->lockForUpdate()->firstOrFail());
+            $this->assertWithinBalance($invoice, $amount, (int) $bills->sum('balance_amount'));
+
+            $first = $amount - $upi;
+            $payments = [];
+            foreach ($bills as $bill) {
+                $part = min($first, $bill->balance_amount);
+                $upiPart = min($upi, $bill->balance_amount - $part);
+                if ($part > 0) {
+                    $payments[] = $this->record($bill, $part, $method, $meta);
+                }
+                if ($upiPart > 0) {
+                    $payments[] = $this->record($bill, $upiPart, PaymentMethod::Upi->value, ['reference_no' => $upiReference] + $meta);
+                }
+                $first -= $part;
+                $upi -= $upiPart;
+            }
+
+            return $payments;
+        });
+        $this->notifyReceived($payments);
+
+        return $payments;
+    }
+
+    private function record(Invoice $invoice, int $amount, string $method, array $meta): Payment
+    {
         if (! in_array($method, PaymentMethod::offline(), true)) {
             throw ValidationException::withMessages(['method' => 'Invalid offline payment method.']);
         }
-        if ($amount <= 0) {
-            throw ValidationException::withMessages(['amount' => 'Amount must be greater than zero.']);
-        }
         $this->assertReference($method, $meta['reference_no'] ?? null);
 
-        $payment = DB::transaction(function () use ($invoice, $amount, $method, $meta) {
+        return DB::transaction(function () use ($invoice, $amount, $method, $meta) {
             $invoice = Invoice::whereKey($invoice->id)->lockForUpdate()->firstOrFail();
-            $this->assertWithinBalance($invoice, $amount);
+            $this->assertWithinBalance($invoice, $amount, $invoice->balance_amount);
 
             $tenant = Tenant::cached($invoice->tenant_id);
             $payment = Payment::create([
@@ -61,36 +108,6 @@ class PaymentService
             $invoice->refreshPaymentTotals();
 
             return $payment;
-        });
-
-        $this->notifyReceived($invoice->fresh(), $payment);
-
-        return $payment;
-    }
-
-    /**
-     * One collection the customer paid part in cash and part by UPI: a receipt for each. $upi is the UPI part of
-     * $amount; 0 means it was all paid by $method.
-     *
-     * @return list<Payment>
-     */
-    public function recordWithUpi(Invoice $invoice, int $amount, string $method, int $upi, ?string $upiReference, array $meta = []): array
-    {
-        if ($upi === 0) {
-            return [$this->recordOffline($invoice, $amount, $method, $meta)];
-        }
-        if ($method !== PaymentMethod::Cash->value || $upi >= $amount) {
-            throw ValidationException::withMessages(['upi_amount' => 'The UPI part must be less than the amount, with the rest in cash.']);
-        }
-
-        return DB::transaction(function () use ($invoice, $amount, $method, $upi, $upiReference, $meta) {
-            // The whole amount first, so no receipt goes out for a part that is then rolled back.
-            $this->assertWithinBalance(Invoice::whereKey($invoice->id)->lockForUpdate()->firstOrFail(), $amount);
-
-            return [
-                $this->recordOffline($invoice, $amount - $upi, $method, $meta),
-                $this->recordOffline($invoice, $upi, PaymentMethod::Upi->value, ['reference_no' => $upiReference] + $meta),
-            ];
         });
     }
 
@@ -215,11 +232,14 @@ class PaymentService
         }
     }
 
-    private function assertWithinBalance(Invoice $invoice, int $amount): void
+    private function assertWithinBalance(Invoice $invoice, int $amount, int $balance): void
     {
-        if ($amount > $invoice->balance_amount) {
+        if ($amount <= 0) {
+            throw ValidationException::withMessages(['amount' => 'Amount must be greater than zero.']);
+        }
+        if ($amount > $balance) {
             throw ValidationException::withMessages([
-                'amount' => 'Amount exceeds the balance due ('.Money::format($invoice->balance_amount, $this->currency($invoice)).').',
+                'amount' => 'Amount exceeds the balance due ('.Money::format($balance, $this->currency($invoice)).').',
             ]);
         }
     }
@@ -313,18 +333,27 @@ class PaymentService
 
         $payment->refresh();
         if ($changed) {
-            $this->notifyReceived(Invoice::findOrFail($payment->invoice_id), $payment);
+            $this->notifyReceived([$payment]);
         }
 
         return $payment;
     }
 
-    private function notifyReceived(Invoice $invoice, Payment $payment): void
+    /**
+     * One message for one collection: the total, and how much was paid each way when it was more than one.
+     *
+     * @param  non-empty-list<Payment>  $payments
+     */
+    private function notifyReceived(array $payments): void
     {
-        $this->notifications->notifyInvoiceCustomer($invoice, 'payment_received', [
-            'amount' => Money::format($payment->amount, $this->currency($invoice)),
-            'invoice_number' => $invoice->invoice_number,
-            'receipt_number' => $payment->receipt_number,
+        $payments = collect($payments);
+        $invoices = Invoice::findMany($payments->pluck('invoice_id')->unique());
+        $money = fn (Collection $paid) => Money::format((int) $paid->sum('amount'), $this->currency($invoices->first()));
+        $ways = $payments->groupBy('method')->map(fn (Collection $paid, string $method) => $money($paid).' '.($method === PaymentMethod::Upi->value ? 'UPI' : str_replace('_', ' ', $method)));
+        $this->notifications->notifyInvoiceCustomer($invoices->first(), 'payment_received', [
+            'amount' => $money($payments).($ways->count() > 1 ? " ({$ways->implode(' + ')})" : ''),
+            'invoice_number' => $invoices->implode('invoice_number', ', '),
+            'receipt_number' => $payments->implode('receipt_number', ', '),
         ]);
     }
 

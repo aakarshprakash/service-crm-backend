@@ -259,6 +259,8 @@ class VisitController extends Controller
             'is_gst' => ['nullable', 'boolean'],
             'prices_include_gst' => ['nullable', 'boolean'],
             'assisted_staff_id' => ['nullable', 'integer', Rule::exists('users', 'id')->where('tenant_id', $tenantId)],
+            // Put this visit's charges on a bill of their own instead of adding them to the job's bill.
+            'new_invoice' => ['nullable', 'boolean'],
             'labour_charge' => ['nullable', 'integer', 'min:0', 'max:100000000'],
             'spare_charge' => ['nullable', 'integer', 'min:0', 'max:100000000'],
             'payment_method' => ['nullable', Rule::in(['cash', 'upi', 'cheque', 'bank_transfer', 'credit', 'online'])],
@@ -306,6 +308,7 @@ class VisitController extends Controller
         $data = $request->validate([
             'labour_charge' => ['nullable', 'integer', 'min:0', 'max:100000000'],
             'spare_charge' => ['nullable', 'integer', 'min:0', 'max:100000000'],
+            'new_invoice' => ['nullable', 'boolean'],
             'is_gst' => ['nullable', 'boolean'],
             'prices_include_gst' => ['nullable', 'boolean'],
         ]);
@@ -318,6 +321,7 @@ class VisitController extends Controller
             isset($data['spare_charge']) ? (int) $data['spare_charge'] : null,
             isset($data['is_gst']) ? (bool) $data['is_gst'] : null,
             isset($data['prices_include_gst']) ? (bool) $data['prices_include_gst'] : null,
+            (bool) ($data['new_invoice'] ?? false),
         ));
     }
 

@@ -190,7 +190,7 @@
     </tr>
     <tr>
         <td class="l">Total amount</td><td class="v"><b>{{ $done->isNotEmpty() ? $money($labour + $spares) : '' }}</b></td>
-        <td class="l">Amount received</td><td class="v">{{ $job->invoice ? $money($job->invoice->paid_amount) : '' }}</td>
+        <td class="l">Amount received</td><td class="v">{{ $job->invoices->isNotEmpty() ? $money((int) $job->invoices->sum('paid_amount')) : '' }}</td>
     </tr>
     <tr>
         <td class="l">Payment mode</td>
@@ -200,7 +200,7 @@
             <span class="opt">{!! $box($method === 'cheque') !!}Cheque</span>
             <span class="opt">{!! $box($method === 'bank_transfer') !!}Bank transfer</span>
             <span class="opt">{!! $box($method === 'credit') !!}Credit</span>
-            @if ($job->invoice)<span class="muted"> &nbsp; Invoice: {{ $job->invoice->invoice_number }}</span>@endif
+            @if ($job->invoices->isNotEmpty())<span class="muted"> &nbsp; Invoice: {{ $job->invoices->implode('invoice_number', ', ') }}</span>@endif
         </td>
     </tr>
 

@@ -338,9 +338,20 @@ class ServiceJob extends Model
         return $this->hasMany(JobStatusHistory::class, 'job_id')->orderBy('changed_at');
     }
 
+    /**
+     * The bill the job's next visit goes on: the latest one made from its visits (it has no items of its own), else the
+     * office's latest bill.
+     */
     public function invoice(): HasOne
     {
-        return $this->hasOne(Invoice::class, 'job_id');
+        return $this->hasOne(Invoice::class, 'job_id')
+            ->orderByRaw('exists(select 1 from invoice_items where invoice_items.invoice_id = invoices.id)')->orderByDesc('id');
+    }
+
+    /** Every bill for the job: the one from its visits and any the office made. */
+    public function invoices(): HasMany
+    {
+        return $this->hasMany(Invoice::class, 'job_id')->orderBy('id');
     }
 
     public function review(): HasOne

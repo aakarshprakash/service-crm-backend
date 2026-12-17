@@ -56,7 +56,7 @@ class PortalController extends Controller
     {
         $job = ServiceJob::where('customer_id', $request->user()->customer_id)
             ->with(['technician:id,name,phone', 'complaintType:id,name', 'customerProduct.product.brand:id,name',
-                'statusHistory', 'invoice', 'review', 'visits.actionTaken:id,name'])
+                'statusHistory', 'invoices', 'review', 'visits.actionTaken:id,name'])
             ->findOrFail($id);
 
         $data = $this->publicJob($job) + [
@@ -66,7 +66,7 @@ class PortalController extends Controller
                 'date' => $v->visit_date, 'status' => $v->status, 'action_taken' => $v->actionTaken?->name,
                 'summary' => $v->service_summary, 'total_charge' => $v->total_charge,
             ]),
-            'invoice' => $job->invoice?->only(['id', 'invoice_number', 'total_amount', 'paid_amount', 'balance_amount', 'payment_status', 'generated_at']),
+            'invoices' => $job->invoices->map->only(['id', 'invoice_number', 'total_amount', 'paid_amount', 'balance_amount', 'payment_status', 'generated_at']),
             'review' => $job->review?->only(['rating', 'comment', 'created_at']),
             'technician_phone' => in_array($job->status, [JobStatus::Open, JobStatus::InProgress, JobStatus::Pending, JobStatus::PartPending, JobStatus::CancelRequested], true) ? $job->technician?->phone : null,
         ];

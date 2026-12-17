@@ -7,7 +7,6 @@ use App\Enums\PaymentMethod;
 use App\Models\ActionTakenOption;
 use App\Models\CustomerProduct;
 use App\Models\InventoryItem;
-use App\Models\Invoice;
 use App\Models\JobImage;
 use App\Models\JobInventoryUsage;
 use App\Models\JobVoiceNote;
@@ -479,15 +478,10 @@ class VisitService
 
             // The technician picks the bill type when the bill is first made. Once it exists it may
             // already be with the customer, so changing it is for accounts (invoices.change_bill_type).
-            $newBill = ! Invoice::where('job_id', $job->id)->exists();
-            // The technician's choice goes in when the bill is made, so it is numbered in the right series.
-            $choice = $newBill && $status !== 'cancelled' && isset($data['is_gst']) ? (bool) $data['is_gst'] : null;
-            // GST inclusive / exclusive works the same way: chosen once, with the new bill.
-            $style = $newBill && $status !== 'cancelled' && isset($data['prices_include_gst']) ? (bool) $data['prices_include_gst'] : null;
-            $invoice = $this->invoices->syncForJob($job, $choice, $style, $visit);
-            if ($invoice && $newBill && $status !== 'cancelled' && isset($data['is_gst'])) {
-                $invoice = $this->invoices->changeBillType($invoice, (bool) $data['is_gst']);
-            }
+            // The technician's choice goes in when the bill is made, so it is numbered in the right series. GST
+            // inclusive / exclusive works the same way: chosen once, with the new bill.
+            $choice = fn (string $key) => isset($data[$key]) ? (bool) $data[$key] : null;
+            $invoice = $this->invoices->syncForJob($job, $choice('is_gst'), $choice('prices_include_gst'), (bool) ($data['new_invoice'] ?? false));
 
             $payments = [];
             if ($collect > 0) {
@@ -503,7 +497,7 @@ class VisitService
                     'reference_no' => $data['payment_reference'] ?? null,
                     'collected_by' => $technician->id,
                     'remarks' => 'Collected at visit',
-                ]);
+                ], $job->invoices()->whereKeyNot($invoice->id)->where('balance_amount', '>', 0)->get());
                 $invoice->refresh();
             }
 
