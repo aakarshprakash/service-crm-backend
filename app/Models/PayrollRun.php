@@ -13,7 +13,7 @@ class PayrollRun extends Model
     use Auditable, BelongsToTenant;
 
     protected $fillable = [
-        'month', 'status', 'total_gross', 'total_deductions', 'total_net', 'created_by', 'finalized_at', 'paid_at', 'payment_method',
+        'month', 'status', 'total_gross', 'total_deductions', 'total_net', 'created_by', 'finalized_at', 'paid_at', 'payment_method', 'left_out',
     ];
 
     protected function casts(): array
@@ -24,6 +24,7 @@ class PayrollRun extends Model
             'total_net' => 'integer',
             'finalized_at' => 'datetime',
             'paid_at' => 'datetime',
+            'left_out' => 'array',
         ];
     }
 

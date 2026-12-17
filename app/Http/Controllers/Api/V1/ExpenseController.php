@@ -13,6 +13,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 /** Business expenses (fuel, salaries, rent, purchases…) for the mini accounts module. */
 class ExpenseController extends Controller
@@ -57,6 +58,7 @@ class ExpenseController extends Controller
     public function update(Request $request, int $id): JsonResponse
     {
         $expense = Expense::findOrFail($id);
+        $this->assertNotSalary($expense);
         $data = $request->validate($this->rules(true), [], self::NAMES);
         // Neither the day it was on nor the day it moves to may be closed.
         $days = app(OfficeDayCloseService::class);
@@ -70,10 +72,18 @@ class ExpenseController extends Controller
     public function destroy(int $id): JsonResponse
     {
         $expense = Expense::findOrFail($id);
+        $this->assertNotSalary($expense);
         app(OfficeDayCloseService::class)->assertOpen($expense->expense_date->toDateString(), 'expense_date');
         app(CashCloseService::class)->changeExpense($expense, null);
 
         return $this->ok(null, 'Expense deleted.');
+    }
+
+    private function assertNotSalary(Expense $expense): void
+    {
+        if ($lock = $expense->salaryLock()) {
+            throw ValidationException::withMessages(['expense' => $lock]);
+        }
     }
 
     private function filtered(Request $request): Builder

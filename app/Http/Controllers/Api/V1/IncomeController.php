@@ -10,6 +10,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 /**
  * Money received without an invoice: a service charge taken on the spot, a part sold over the counter, scrap,
@@ -54,6 +55,7 @@ class IncomeController extends Controller
     public function update(Request $request, int $id): JsonResponse
     {
         $income = Income::findOrFail($id);
+        $this->assertNotRepayment($income);
         $data = $request->validate($this->rules(true), [], self::NAMES);
         // Neither the day it was on nor the day it moves to may be closed.
         $days = app(OfficeDayCloseService::class);
@@ -67,10 +69,19 @@ class IncomeController extends Controller
     public function destroy(int $id): JsonResponse
     {
         $income = Income::findOrFail($id);
+        $this->assertNotRepayment($income);
         app(OfficeDayCloseService::class)->assertOpen($income->income_date->toDateString(), 'income_date');
         $income->delete();
 
         return $this->ok(null, 'Income deleted.');
+    }
+
+    /** Changing it here would leave the employee's salary advance settled by a different amount. */
+    private function assertNotRepayment(Income $income): void
+    {
+        if ($lock = $income->salaryLock()) {
+            throw ValidationException::withMessages(['income' => $lock]);
+        }
     }
 
     private function filtered(Request $request): Builder

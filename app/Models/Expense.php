@@ -26,6 +26,16 @@ class Expense extends Model
         ];
     }
 
+    /** Why this can't be changed as an ordinary expense: it is a salary or an advance, undone where it was paid. */
+    public function salaryLock(): ?string
+    {
+        return match (true) {
+            Payslip::where('expense_id', $this->id)->exists() => 'This expense is a salary payment. Undo the payment under HR → Payroll instead.',
+            SalaryAdvance::where('expense_id', $this->id)->exists() => 'This expense is a salary advance. Undo the payment under HR → Salary advances instead.',
+            default => null,
+        };
+    }
+
     public function category(): BelongsTo
     {
         return $this->belongsTo(ExpenseCategory::class, 'expense_category_id');

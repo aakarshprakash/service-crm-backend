@@ -11,7 +11,6 @@ use App\Models\Income;
 use App\Models\Invoice;
 use App\Models\JobInventoryUsage;
 use App\Models\Payment;
-use App\Models\Payslip;
 use App\Models\ServiceJob;
 use App\Models\Tenant;
 use App\Models\User;
@@ -280,7 +279,7 @@ class HardDeleteService
                 $claim ? 'The staff expense claim it was approved from' : null,
             ])),
             'warnings' => array_values($this->closedDayWarning($expense->expense_date->toDateString())),
-            'blocked' => Payslip::where('expense_id', $expense->id)->exists() ? 'This expense is a salary payment. Delete the payroll run under Workforce → Payroll instead.' : null,
+            'blocked' => $expense->salaryLock(),
         ];
     }
 
@@ -312,12 +311,15 @@ class HardDeleteService
             'confirm' => 'DELETE',
             'lines' => ['Income of '.$this->money($income->amount).' on '.$income->income_date->format('j M Y').($income->received_from ? " from {$income->received_from}" : '')],
             'warnings' => array_values($this->closedDayWarning($income->income_date->toDateString())),
-            'blocked' => null,
+            'blocked' => $income->salaryLock(),
         ];
     }
 
     private function deleteIncome(Income $income, User $by): string
     {
+        if ($lock = $income->salaryLock()) {
+            throw ValidationException::withMessages(['hard_delete' => $lock]);
+        }
         Audit::log('hard_deleted', $income, $income->only(['income_date', 'amount', 'payment_method', 'received_from', 'income_category_id']));
         $income->delete();
 

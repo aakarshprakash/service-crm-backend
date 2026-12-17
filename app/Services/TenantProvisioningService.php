@@ -9,6 +9,7 @@ use App\Models\ComplaintType;
 use App\Models\ExpenseCategory;
 use App\Models\IncomeCategory;
 use App\Models\LeaveType;
+use App\Models\SalaryComponent;
 use App\Models\ProductCategory;
 use App\Models\SubscriptionPlan;
 use App\Models\Tenant;
@@ -52,6 +53,18 @@ class TenantProvisioningService
         ['name' => 'Sick leave', 'code' => 'SL', 'annual_quota' => 12, 'is_paid' => true],
         ['name' => 'Earned leave', 'code' => 'EL', 'annual_quota' => 15, 'is_paid' => true],
         ['name' => 'Unpaid leave', 'code' => 'LOP', 'annual_quota' => 0, 'is_paid' => false],
+    ];
+
+    /** Allowances and deductions a new company starts with (HR → Salary components). Amounts in paise. */
+    public const DEFAULT_SALARY_COMPONENTS = [
+        ['name' => 'House rent allowance', 'type' => 'earning', 'calc' => 'percent_basic', 'amount' => 0, 'percent' => 40],
+        ['name' => 'Conveyance allowance', 'type' => 'earning', 'calc' => 'fixed', 'amount' => 160000, 'percent' => 0],
+        ['name' => 'Food allowance', 'type' => 'earning', 'calc' => 'fixed', 'amount' => 0, 'percent' => 0],
+        ['name' => 'Phone allowance', 'type' => 'earning', 'calc' => 'fixed', 'amount' => 0, 'percent' => 0],
+        ['name' => 'Provident fund (PF)', 'type' => 'deduction', 'calc' => 'percent_basic', 'amount' => 0, 'percent' => 12],
+        ['name' => 'ESI', 'type' => 'deduction', 'calc' => 'percent_gross', 'amount' => 0, 'percent' => 0.75],
+        ['name' => 'Professional tax', 'type' => 'deduction', 'calc' => 'fixed', 'amount' => 20000, 'percent' => 0],
+        ['name' => 'Income tax (TDS)', 'type' => 'deduction', 'calc' => 'fixed', 'amount' => 0, 'percent' => 0],
     ];
 
     public function provision(array $data): array
@@ -102,6 +115,9 @@ class TenantProvisioningService
                 }
                 foreach (self::DEFAULT_LEAVE_TYPES as $type) {
                     LeaveType::create($type);
+                }
+                foreach (self::DEFAULT_SALARY_COMPONENTS as $component) {
+                    SalaryComponent::create($component);
                 }
 
                 $admin = new User([

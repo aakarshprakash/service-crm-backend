@@ -13,8 +13,10 @@ class EmployeeProfile extends Model
     use Auditable, BelongsToTenant;
 
     protected $fillable = [
-        'user_id', 'employee_code', 'designation', 'department', 'date_of_joining', 'date_of_leaving',
-        'monthly_salary', 'components', 'weekly_offs', 'shift_id', 'bank_name', 'bank_account', 'ifsc', 'pan', 'uan',
+        'user_id', 'stage', 'employee_code', 'designation', 'department', 'employment_type', 'date_of_joining', 'probation_ends_on', 'date_of_leaving',
+        'monthly_salary', 'basic_salary', 'components', 'weekly_offs', 'shift_id', 'bank_name', 'bank_account', 'ifsc', 'pan', 'uan', 'esi_no',
+        'date_of_birth', 'personal_email', 'address', 'blood_group', 'emergency_name', 'emergency_relation', 'emergency_phone',
+        'resigned_on', 'exit_type', 'exit_reason', 'checklist',
     ];
 
     protected function casts(): array
@@ -22,7 +24,12 @@ class EmployeeProfile extends Model
         return [
             'date_of_joining' => 'date:Y-m-d',
             'date_of_leaving' => 'date:Y-m-d',
+            'date_of_birth' => 'date:Y-m-d',
+            'probation_ends_on' => 'date:Y-m-d',
+            'resigned_on' => 'date:Y-m-d',
             'monthly_salary' => 'integer',
+            'basic_salary' => 'integer',
+            'checklist' => 'array',
             'components' => 'array',
             'weekly_offs' => 'array',
         ];
@@ -54,6 +61,11 @@ class EmployeeProfile extends Model
             ($c['type'] ?? 'earning') === 'deduction' ? $deductions[] = $line : $earnings[] = $line;
         }
         $listed = array_sum(array_column($earnings, 'amount'));
+        if ($this->basic_salary !== null) {
+            array_unshift($earnings, ['name' => 'Basic salary', 'amount' => $this->basic_salary]);
+
+            return compact('earnings', 'deductions');
+        }
         // Whatever part of the gross isn't itemised is shown as "Basic / other".
         if ($this->monthly_salary > $listed) {
             array_unshift($earnings, ['name' => $listed ? 'Other allowances' : 'Basic salary', 'amount' => $this->monthly_salary - $listed]);

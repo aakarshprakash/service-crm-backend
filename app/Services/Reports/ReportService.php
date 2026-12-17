@@ -363,12 +363,12 @@ class ReportService
         $rows = $slips->map(fn ($p) => [
             'month' => $p->month, 'name' => $p->staff, 'status' => ucfirst($p->run_status), 'present' => $p->present_days, 'lop_days' => $p->lop_days,
             'gross' => $p->gross, 'bonus' => $p->bonus, 'deductions' => array_sum(array_column($p->deductions ?? [], 'amount')) + $p->other_deduction,
-            'lop' => $p->lop_amount, 'net' => $p->net_pay,
+            'lop' => $p->lop_amount, 'advance' => $p->advance_recovery, 'net' => $p->net_pay,
         ]);
 
         return new ReportResult([
             'month' => ['Month'], 'name' => ['Staff'], 'status' => ['Payroll'], 'present' => ['Present', 'quantity'], 'lop_days' => ['LOP days', 'quantity'],
-            'gross' => ['Gross', 'money'], 'bonus' => ['Bonus', 'money'], 'deductions' => ['Deductions', 'money'], 'lop' => ['Loss of pay', 'money'], 'net' => ['Net pay', 'money'],
+            'gross' => ['Gross', 'money'], 'bonus' => ['Bonus', 'money'], 'deductions' => ['Deductions', 'money'], 'lop' => ['Loss of pay', 'money'], 'advance' => ['Advance taken back', 'money'], 'net' => ['Net pay', 'money'],
         ], $rows->all(), ['Payslips' => $rows->count(), 'Gross' => $this->money($rows->sum('gross')), 'Net pay' => $this->money($rows->sum('net'))]);
     }
 
