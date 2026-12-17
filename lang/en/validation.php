@@ -2,6 +2,11 @@
 
 // Only the field names: the messages come from the framework. Without these, people read "The customer id field is required."
 return [
+    'custom' => [
+        'phone' => ['regex' => 'Enter a valid phone number, e.g. 9876543210.'],
+        'alternate_phone' => ['regex' => 'Enter a valid phone number, e.g. 9876543210.'],
+        'email' => ['email' => 'Enter a valid email address, e.g. name@example.com.'],
+    ],
     'attributes' => [
         'customer_id' => 'customer',
         'customer_product_id' => 'product',

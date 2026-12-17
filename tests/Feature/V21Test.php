@@ -101,6 +101,8 @@ class V21Test extends TestCase
 
     public function test_leave_apply_approve_balance_and_attendance(): void
     {
+        // All the leave below has to fall in one quota year, whatever day the tests run.
+        $this->travelTo(now()->startOfYear()->addMonths(3));
         $tech = $this->makeUser($this->tenant, Role::Technician);
         $casual = $this->inTenant($this->tenant, fn () => LeaveType::where('code', 'CL')->first());
         $monday = CarbonImmutable::now($this->tenant->timezone)->next('Monday')->addWeek();
