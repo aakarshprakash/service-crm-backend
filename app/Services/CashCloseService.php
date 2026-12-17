@@ -617,13 +617,20 @@ class CashCloseService
             ->where('paid_at', '<=', $until);
     }
 
-    /** Local dates before $date that still have unclosed collections (FR-15.4). */
+    /**
+     * Local dates before $date that still have unclosed collections (FR-15.4). A date up to the last
+     * hand-over can't be closed again: money taken after it went in simply goes on the next one.
+     */
     private function pendingDatesBefore(User $technician, Tenant $tenant, string $date): array
     {
         $start = CarbonImmutable::parse($date, $tenant->timezone)->startOfDay()->utc();
 
+        $last = CashClose::where('technician_id', $technician->id)->max('close_date');
+        $closedTo = $last ? CarbonImmutable::parse($last)->toDateString() : null;
+
         return $this->unclosedPayments($technician, $start->subSecond())->pluck('paid_at')
             ->map(fn ($d) => $d->timezone($tenant->timezone)->toDateString())
+            ->when($closedTo, fn ($dates) => $dates->filter(fn (string $d) => $d > $closedTo))
             ->unique()->sort()->values()->all();
     }
 

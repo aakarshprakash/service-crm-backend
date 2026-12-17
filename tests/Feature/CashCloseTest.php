@@ -103,9 +103,11 @@ class CashCloseTest extends TestCase
         $this->getJson('/api/v1/accounts/cash-summary?date='.$this->today())
             ->assertJsonPath('data.after_close', 30000)->assertJsonPath('data.expected_in_hand', 50000);
 
+        // The next day opens straight away: yesterday is already handed over and can't be closed twice.
         $this->travel(1)->days();
-        $this->postJson('/api/v1/accounts/cash-close', ['date' => $this->today(), 'amount_confirmed' => 30000, 'force' => true])
-            ->assertCreated()->assertJsonPath('data.cash_total', 30000);
+        $this->getJson('/api/v1/accounts/cash-summary?date='.$this->today())->assertJsonPath('data.pending_dates', [])->assertJsonPath('data.cash', 30000);
+        $this->postJson('/api/v1/accounts/cash-close', ['date' => $this->today(), 'amount_confirmed' => 80000])
+            ->assertCreated()->assertJsonPath('data.total_cash_collected', 30000);
     }
 
     public function test_previous_day_must_be_closed_first_unless_admin_forces(): void
