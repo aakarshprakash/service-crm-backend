@@ -16,6 +16,7 @@ use App\Services\VisitBillService;
 use App\Services\VisitService;
 use App\Support\TenantContext;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Support\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
@@ -93,6 +94,27 @@ class VisitController extends Controller
         $job = $this->visits->requestCancel(ServiceJob::findOrFail($jobId), $request->user(), trim($data['reason']));
 
         return $this->ok($job, 'Sent to the office for approval.');
+    }
+
+    /**
+     * Customer not at home, or asked for another day: the technician moves the visit themselves instead of asking to
+     * cancel. The job stays with them and the office is told.
+     */
+    public function reschedule(Request $request, int $jobId): JsonResponse
+    {
+        $data = $request->validate([
+            'scheduled_at' => ['required', 'date', 'after:now', 'before:'.now()->addDays(60)->toDateTimeString()],
+            'reason' => ['required', 'string', 'min:3', 'max:300'],
+        ], [
+            'scheduled_at.required' => 'Pick the new visit date and time.',
+            'scheduled_at.after' => 'Pick a time later than now.',
+            'scheduled_at.before' => 'Pick a date within the next 60 days.',
+            'reason.required' => 'Choose why the visit is moving.',
+            'reason.min' => 'Write a short reason.',
+        ]);
+        $job = $this->visits->reschedule(ServiceJob::findOrFail($jobId), $request->user(), Carbon::parse($data['scheduled_at']), trim($data['reason']));
+
+        return $this->ok($job, 'Visit rescheduled.');
     }
 
     /** The customer's second number, as given to the technician: the one customer detail besides the location they may save. */

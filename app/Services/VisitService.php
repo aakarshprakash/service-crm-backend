@@ -18,6 +18,7 @@ use App\Models\User;
 use App\Support\ImageOptimizer;
 use App\Support\Money;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -229,6 +230,31 @@ class VisitService
             $this->jobs->requestCancel($job, $reason, $technician->id);
 
             return $job;
+        });
+    }
+
+    /** The technician moves their own job's visit. A visit already running closes unbilled: nothing was done. */
+    public function reschedule(ServiceJob $job, User $technician, Carbon $when, string $reason): ServiceJob
+    {
+        return DB::transaction(function () use ($job, $technician, $when, $reason) {
+            $job = ServiceJob::whereKey($job->id)->lockForUpdate()->firstOrFail();
+            if ($job->assigned_technician_id !== $technician->id) {
+                throw ValidationException::withMessages(['job' => 'This job is not assigned to you.']);
+            }
+            $visit = null;
+            if ($job->status === JobStatus::InProgress) {
+                $visit = JobVisit::where('job_id', $job->id)->where('status', 'in_progress')->lockForUpdate()->first();
+                if (! $visit || $visit->technician_id !== $technician->id) {
+                    throw ValidationException::withMessages(['job' => 'Another visit is running on this job.']);
+                }
+                if ($visit->inventoryUsage()->exists()) {
+                    throw ValidationException::withMessages(['job' => 'Remove the parts taken from stock on the Spare parts page first.']);
+                }
+            } elseif (! in_array($job->status, [JobStatus::Open, JobStatus::Pending, JobStatus::PartPending], true)) {
+                throw ValidationException::withMessages(['job' => 'This job is '.str_replace('_', ' ', $job->status->value).'.']);
+            }
+
+            return $this->jobs->rescheduleByTechnician($job, $visit, $when, $reason, $technician);
         });
     }
 

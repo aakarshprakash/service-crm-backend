@@ -232,6 +232,7 @@ Route::prefix('v1')->group(function () {
             Route::post('jobs/{id}/visits/start', [VisitController::class, 'start'])->whereNumber('id');
             Route::patch('jobs/{id}/details', [VisitController::class, 'prepare'])->whereNumber('id');
             Route::post('jobs/{id}/cancel-request', [VisitController::class, 'requestCancel'])->whereNumber('id');
+            Route::post('jobs/{id}/reschedule-visit', [VisitController::class, 'reschedule'])->whereNumber('id')->middleware('throttle:20,1');
             Route::post('jobs/{id}/resume-request', [VisitController::class, 'requestResume'])->whereNumber('id')->middleware('throttle:10,1');
             Route::post('jobs/{id}/customer-location', [JobLocationController::class, 'fromJob'])->whereNumber('id');
             Route::post('jobs/{id}/alternate-number', [VisitController::class, 'alternateNumber'])->whereNumber('id');
