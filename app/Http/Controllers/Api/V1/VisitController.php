@@ -12,12 +12,15 @@ use App\Models\TechnicianStock;
 use App\Models\TechnicianStockMove;
 use App\Services\InvoiceService;
 use App\Services\JobService;
+use App\Services\VisitBillService;
 use App\Services\VisitService;
 use App\Support\TenantContext;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Support\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 /**
@@ -37,7 +40,7 @@ class VisitController extends Controller
         $visit = $this->visits->start(ServiceJob::findOrFail($jobId), $request->user(), $data);
 
         // A job resumed after being left pending starts with the earlier photos and voice notes already in it.
-        $visit->load(['images', 'voiceNotes', 'inventoryUsage.item:id,code,name,type,unit_of_measure', 'actionTaken:id,name']);
+        $visit->load(['images', 'voiceNotes', 'inventoryUsage.item:id,code,name,type,unit_of_measure', 'charges', 'actionTaken:id,name']);
 
         return $this->created($visit, 'Service started.');
     }
@@ -54,7 +57,7 @@ class VisitController extends Controller
     public function show(Request $request, int $id): JsonResponse
     {
         $visit = $this->ownVisit($request, $id)->load([
-            'images', 'voiceNotes', 'inventoryUsage.item:id,code,name,type,unit_of_measure', 'actionTaken:id,name',
+            'images', 'voiceNotes', 'inventoryUsage.item:id,code,name,type,unit_of_measure', 'charges', 'actionTaken:id,name',
         ]);
 
         return $this->ok($visit);
@@ -91,6 +94,44 @@ class VisitController extends Controller
         $job = $this->visits->requestCancel(ServiceJob::findOrFail($jobId), $request->user(), trim($data['reason']));
 
         return $this->ok($job, 'Sent to the office for approval.');
+    }
+
+    /**
+     * Customer not at home, or asked for another day: the technician moves the visit themselves instead of asking to
+     * cancel. The job stays with them and the office is told.
+     */
+    public function reschedule(Request $request, int $jobId): JsonResponse
+    {
+        $data = $request->validate([
+            'scheduled_at' => ['required', 'date', 'after:now', 'before:'.now()->addDays(60)->toDateTimeString()],
+            'reason' => ['required', 'string', 'min:3', 'max:300'],
+        ], [
+            'scheduled_at.required' => 'Pick the new visit date and time.',
+            'scheduled_at.after' => 'Pick a time later than now.',
+            'scheduled_at.before' => 'Pick a date within the next 60 days.',
+            'reason.required' => 'Choose why the visit is moving.',
+            'reason.min' => 'Write a short reason.',
+        ]);
+        $job = $this->visits->reschedule(ServiceJob::findOrFail($jobId), $request->user(), Carbon::parse($data['scheduled_at']), trim($data['reason']));
+
+        return $this->ok($job, 'Visit rescheduled.');
+    }
+
+    /** The customer's second number, as given to the technician: the one customer detail besides the location they may save. */
+    public function alternateNumber(Request $request, int $jobId): JsonResponse
+    {
+        $data = $request->validate(['alt_phone' => ['required', 'string', 'regex:/^\+?[0-9]{10,15}$/']], ['alt_phone.required' => 'Enter the phone number.']);
+        $job = ServiceJob::with('customer')->where('assigned_technician_id', $request->user()->id)->findOrFail($jobId);
+        if ($job->status->isFinal()) {
+            throw ValidationException::withMessages(['job' => 'This job is closed.']);
+        }
+        $lastTen = fn (?string $number) => substr(preg_replace('/\D/', '', (string) $number), -10);
+        if ($lastTen($data['alt_phone']) === $lastTen($job->customer->phone)) {
+            throw ValidationException::withMessages(['alt_phone' => 'This is already the customer’s main number. Enter a different one.']);
+        }
+        $job->customer->update($data);
+
+        return $this->ok($job->customer->only(['id', 'alt_phone']), 'Alternate number saved.');
     }
 
     /** Asking the office for the go-ahead on a job I left pending. */
@@ -247,6 +288,75 @@ class VisitController extends Controller
         return $this->ok(null, 'Item removed and returned to stock.');
     }
 
+    /** A spare part typed in by name and price: not kept in stock, so nothing is taken out. */
+    public function addPart(Request $request, int $id, VisitBillService $bill): JsonResponse
+    {
+        $data = $request->validate($this->partRules(), self::PART_MESSAGES);
+        $visit = $this->ownVisit($request, $id);
+        if ($visit->charges()->where('type', 'part')->count() >= 50) {
+            abort(422, 'This visit already has 50 typed parts.');
+        }
+
+        return $this->created($bill->addPart($visit, $data), 'Part added.');
+    }
+
+    public function updatePart(Request $request, int $id, int $partId, VisitBillService $bill): JsonResponse
+    {
+        $data = $request->validate($this->partRules(), self::PART_MESSAGES);
+
+        return $this->ok($bill->updatePart($this->ownVisit($request, $id), $partId, $data), 'Part saved.');
+    }
+
+    public function removePart(Request $request, int $id, int $partId, VisitBillService $bill): JsonResponse
+    {
+        $bill->removePart($this->ownVisit($request, $id), $partId);
+
+        return $this->ok(null, 'Part removed.');
+    }
+
+    /** The bill so far, kept while the visit is open, so closing the app doesn't lose it. */
+    public function saveCharges(Request $request, int $id, VisitBillService $bill): JsonResponse
+    {
+        $data = $request->validate(['charges' => ['present', 'array', 'max:20']] + $this->chargeRules(), self::CHARGE_MESSAGES);
+        $visit = $this->ownVisit($request, $id);
+        $bill->saveCharges($visit, $data['charges']);
+
+        return $this->ok($visit->charges()->where('type', 'service')->get(), 'Bill saved.');
+    }
+
+    private const PART_MESSAGES = [
+        'description.required' => 'Enter the part name.',
+        'quantity.required' => 'Enter how many.',
+        'quantity.gt' => 'Enter how many.',
+        'unit_price.required' => 'Enter the price (0 if it is free).',
+    ];
+
+    private const CHARGE_MESSAGES = [
+        'charges.*.description.required_without' => 'Choose a bill head, or type what the charge is for.',
+        'charges.*.unit_price.required' => 'Enter the amount.',
+        'charges.*.quantity.gt' => 'Enter how many.',
+    ];
+
+    private function partRules(): array
+    {
+        return [
+            'description' => ['required', 'string', 'max:200'],
+            'quantity' => ['required', 'numeric', 'gt:0', 'max:100000', 'decimal:0,3'],
+            'unit_price' => ['required', 'integer', 'min:0', 'max:100000000'],
+            'under_warranty' => ['nullable', 'boolean'],
+        ];
+    }
+
+    private function chargeRules(): array
+    {
+        return [
+            'charges.*.bill_head_id' => ['nullable', 'integer', Rule::exists('bill_heads', 'id')->where('tenant_id', app(TenantContext::class)->id())],
+            'charges.*.description' => ['required_without:charges.*.bill_head_id', 'nullable', 'string', 'max:200'],
+            'charges.*.quantity' => ['nullable', 'numeric', 'gt:0', 'max:1000', 'decimal:0,3'],
+            'charges.*.unit_price' => ['required', 'integer', 'min:0', 'max:100000000'],
+        ];
+    }
+
     /** FR-6.6 / FR-6.7 close visit + on-the-spot payment collection. */
     public function complete(Request $request, int $id): JsonResponse
     {
@@ -259,18 +369,27 @@ class VisitController extends Controller
             'is_gst' => ['nullable', 'boolean'],
             'prices_include_gst' => ['nullable', 'boolean'],
             'assisted_staff_id' => ['nullable', 'integer', Rule::exists('users', 'id')->where('tenant_id', $tenantId)],
+            // Put this visit's charges on a bill of their own instead of adding them to the job's bill.
+            'new_invoice' => ['nullable', 'boolean'],
             'labour_charge' => ['nullable', 'integer', 'min:0', 'max:100000000'],
             'spare_charge' => ['nullable', 'integer', 'min:0', 'max:100000000'],
+            // The bill as lines (bill heads and charges typed in). Sent: labour_charge and spare_charge are worked out from
+            // the lines and the parts on the visit.
+            'charges' => ['nullable', 'array', 'max:20'],
+            ...$this->chargeRules(),
             'payment_method' => ['nullable', Rule::in(['cash', 'upi', 'cheque', 'bank_transfer', 'credit', 'online'])],
             'amount_collected' => ['nullable', 'integer', 'min:0', 'max:100000000'],
             'payment_reference' => ['nullable', 'string', 'max:100'],
+            // Paid part in cash, part by UPI: how much of amount_collected was UPI.
+            'upi_amount' => ['nullable', 'integer', 'min:0'],
+            'upi_reference' => ['nullable', 'string', 'max:100'],
             'lat' => ['nullable', 'numeric', 'between:-90,90'],
             'lng' => ['nullable', 'numeric', 'between:-180,180'],
         ], [
             'action_taken_id.required_if' => 'Select the action taken to mark the visit completed.',
             'service_summary.required' => $request->input('status') === 'cancelled' ? 'Write why this job should be cancelled.' : 'Enter a short service summary.',
             'service_summary.min' => 'Write a clear reason (at least 10 characters) so the office can decide.',
-        ]);
+        ] + self::CHARGE_MESSAGES);
 
         $result = $this->visits->complete($this->ownVisit($request, $id), $request->user(), $this->techBillType($data));
 
@@ -298,14 +417,17 @@ class VisitController extends Controller
      * What the bill comes to if the visit closes with these charges (nothing is saved), so the app can show
      * GST added on top and the exact amount to collect before the technician takes the money.
      */
-    public function billPreview(Request $request, int $id): JsonResponse
+    public function billPreview(Request $request, int $id, VisitBillService $bill): JsonResponse
     {
         $data = $request->validate([
+            'charges' => ['nullable', 'array', 'max:20'],
+            ...$this->chargeRules(),
             'labour_charge' => ['nullable', 'integer', 'min:0', 'max:100000000'],
             'spare_charge' => ['nullable', 'integer', 'min:0', 'max:100000000'],
+            'new_invoice' => ['nullable', 'boolean'],
             'is_gst' => ['nullable', 'boolean'],
             'prices_include_gst' => ['nullable', 'boolean'],
-        ]);
+        ], self::CHARGE_MESSAGES);
         $visit = $this->ownVisit($request, $id);
         $data = $this->techBillType($data);
 
@@ -315,6 +437,8 @@ class VisitController extends Controller
             isset($data['spare_charge']) ? (int) $data['spare_charge'] : null,
             isset($data['is_gst']) ? (bool) $data['is_gst'] : null,
             isset($data['prices_include_gst']) ? (bool) $data['prices_include_gst'] : null,
+            (bool) ($data['new_invoice'] ?? false),
+            isset($data['charges']) ? $bill->chargeLines($data['charges']) : null,
         ));
     }
 

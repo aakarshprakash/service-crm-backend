@@ -9,6 +9,7 @@ use App\Models\ExpenseClaim;
 use App\Models\ServiceJob;
 use App\Models\User;
 use App\Services\ExpenseClaimService;
+use App\Services\WalletService;
 use App\Support\TenantContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -25,7 +26,7 @@ class ExpenseClaimController extends Controller
 
     // ---- claimant -----------------------------------------------------------
 
-    public function mine(Request $request): JsonResponse
+    public function mine(Request $request, WalletService $wallet): JsonResponse
     {
         $user = $request->user();
         $rows = ExpenseClaim::where('user_id', $user->id)
@@ -40,6 +41,8 @@ class ExpenseClaimController extends Controller
         return $this->paginated($rows, null, [
             'pending_amount' => (int) ExpenseClaim::where('user_id', $user->id)->where('status', 'pending')->sum('amount'),
             'month_amount' => (int) ExpenseClaim::where('user_id', $user->id)->where('status', '!=', 'rejected')->whereDate('claim_date', '>=', $monthStart)->sum('amount'),
+            // Their office wallet, which pays their expenses first. Null: they never had one.
+            'wallet' => $wallet->balance($user->id),
         ]);
     }
 

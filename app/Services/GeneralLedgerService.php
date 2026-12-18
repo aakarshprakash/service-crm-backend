@@ -14,6 +14,7 @@ use App\Models\Invoice;
 use App\Models\OfficeDayClose;
 use App\Models\Payment;
 use App\Models\Tenant;
+use App\Models\WalletEntry;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Collection;
 
@@ -353,6 +354,12 @@ class GeneralLedgerService
                     'number' => $a->reference_no, 'narration' => 'Paid to '.($a->technician?->name ?? 'technician'),
                     'link' => ['technician_id' => $a->technician_id],
                     'lines' => [['account' => 'cash', 'amount' => (int) $a->amount], ['account' => 'bank', 'amount' => -(int) $a->amount]]]));
+            // The same for their office wallet, and the other way round when its money goes back to the bank.
+            WalletEntry::query()->where('method', '!=', 'cash')->whereBetween('entry_date', [$start, $to])->with('technician:id,name')->orderBy('entry_date')->orderBy('id')->get()
+                ->each(fn (WalletEntry $w) => $out->push(['date' => $w->entry_date->format('Y-m-d'), 'at' => $w->entry_date->format('Y-m-d').' 12:30', 'type' => 'contra',
+                    'number' => $w->reference_no, 'narration' => $w->particulars(),
+                    'link' => ['technician_id' => $w->technician_id],
+                    'lines' => [['account' => $w->isTopup() ? 'cash' : 'bank', 'amount' => $w->amount], ['account' => $w->isTopup() ? 'bank' : 'cash', 'amount' => -$w->amount]]]));
         }
 
         if (isset($want['counts'])) {
@@ -467,6 +474,12 @@ class GeneralLedgerService
         $advanced = (int) CashAdvance::query()->where('method', '!=', 'cash')->whereBetween('given_on', [$start, $to])->sum('amount');
         $post('cash', $advanced);
         $post('bank', -$advanced);
+        $wallet = WalletEntry::query()->where('method', '!=', 'cash')->whereBetween('entry_date', [$start, $to])
+            ->selectRaw('type, SUM(amount) as t')->groupBy('type')->pluck('t', 'type');
+        $post('cash', (int) ($wallet['topup'] ?? 0));
+        $post('bank', -(int) ($wallet['topup'] ?? 0));
+        $post('bank', (int) ($wallet['return'] ?? 0));
+        $post('cash', -(int) ($wallet['return'] ?? 0));
 
         // Shortfalls and excesses are posted separately, so both show in the debit and credit columns.
         foreach (OfficeDayClose::query()->where('difference', '!=', 0)->whereBetween('close_date', [$start, $to])->pluck('difference') as $d) {

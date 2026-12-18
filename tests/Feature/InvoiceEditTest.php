@@ -135,7 +135,7 @@ class InvoiceEditTest extends TestCase
             ['type' => 'service', 'description' => 'Service charge – SOLVED', 'quantity' => 1, 'unit_price' => 45000],
         ]])->assertOk()->assertJsonPath('data.total_amount', 45000);
 
-        // A later visit without charges still closes; one with charges is refused (it would be lost).
+        // A later visit's charges go on a bill of their own; the edited one, which took in the first visit, stays as it is.
         $this->forgetGuards();
         $this->allowResume($job->id);
         $this->punchIn($this->tech);
@@ -143,8 +143,7 @@ class InvoiceEditTest extends TestCase
         $action = $this->inTenant($this->tenant, fn () => ActionTakenOption::where('name', 'SOLVED')->value('id'));
         $visitId = $this->postJson("/api/v1/jobs/{$job->id}/visits/start", ['service_type' => 'tele_call'])->assertSuccessful()->json('data.id');
         $close = ['status' => 'completed', 'action_taken_id' => $action, 'service_summary' => 'Rechecked', 'spare_charge' => 0];
-        $this->postJson("/api/v1/visits/{$visitId}/complete", $close + ['labour_charge' => 10000, 'payment_method' => 'credit'])->assertStatus(422)->assertJsonValidationErrors('labour_charge');
-        $this->postJson("/api/v1/visits/{$visitId}/complete", $close + ['labour_charge' => 0])->assertOk();
+        $this->postJson("/api/v1/visits/{$visitId}/complete", $close + ['labour_charge' => 10000, 'payment_method' => 'credit'])->assertOk()->assertJsonPath('data.invoice.total_amount', 10000);
         $this->assertSame(45000, (int) $this->inTenant($this->tenant, fn () => Invoice::findOrFail($invoiceId))->total_amount);
     }
 

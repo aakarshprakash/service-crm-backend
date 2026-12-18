@@ -3,13 +3,19 @@
 namespace App\Services;
 
 use App\Enums\PaymentMethod;
+use App\Models\CashClose;
 use App\Models\Invoice;
 use App\Models\Payment;
 use App\Models\Tenant;
+use App\Models\User;
 use App\Services\Payments\PaymentGatewayManager;
-use App\Support\Money;
+use App\Support\Audit;
 use App\Support\DocumentNumber;
+use App\Support\LocalDay;
+use App\Support\Money;
 use App\Support\TenantContext;
+use Carbon\CarbonImmutable;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -26,25 +32,63 @@ class PaymentService
 
     public function recordOffline(Invoice $invoice, int $amount, string $method, array $meta = []): Payment
     {
+        $payment = $this->record($invoice, $amount, $method, $meta);
+        $this->notifyReceived([$payment]);
+
+        return $payment;
+    }
+
+    /**
+     * One collection, with one message to the customer. $upi is the UPI part of $amount when they paid part in cash and
+     * part by UPI (a receipt for each); 0 means it was all paid by $method. What is left after $invoice is paid goes on
+     * $others, the job's other unpaid bills, in order.
+     *
+     * @param  iterable<Invoice>  $others
+     * @return list<Payment>
+     */
+    public function recordWithUpi(Invoice $invoice, int $amount, string $method, int $upi, ?string $upiReference, array $meta = [], iterable $others = []): array
+    {
+        if ($upi && ($method !== PaymentMethod::Cash->value || $upi >= $amount)) {
+            throw ValidationException::withMessages(['upi_amount' => 'The UPI part must be less than the amount, with the rest in cash.']);
+        }
+
+        $payments = DB::transaction(function () use ($invoice, $amount, $method, $upi, $upiReference, $meta, $others) {
+            // The whole amount first, so it is all recorded or none of it.
+            $bills = collect([$invoice, ...$others])->map(fn (Invoice $i) => Invoice::whereKey($i->id)->lockForUpdate()->firstOrFail());
+            $this->assertWithinBalance($invoice, $amount, (int) $bills->sum('balance_amount'));
+
+            $first = $amount - $upi;
+            $payments = [];
+            foreach ($bills as $bill) {
+                $part = min($first, $bill->balance_amount);
+                $upiPart = min($upi, $bill->balance_amount - $part);
+                if ($part > 0) {
+                    $payments[] = $this->record($bill, $part, $method, $meta);
+                }
+                if ($upiPart > 0) {
+                    $payments[] = $this->record($bill, $upiPart, PaymentMethod::Upi->value, ['reference_no' => $upiReference] + $meta);
+                }
+                $first -= $part;
+                $upi -= $upiPart;
+            }
+
+            return $payments;
+        });
+        $this->notifyReceived($payments);
+
+        return $payments;
+    }
+
+    private function record(Invoice $invoice, int $amount, string $method, array $meta): Payment
+    {
         if (! in_array($method, PaymentMethod::offline(), true)) {
             throw ValidationException::withMessages(['method' => 'Invalid offline payment method.']);
         }
-        if ($amount <= 0) {
-            throw ValidationException::withMessages(['amount' => 'Amount must be greater than zero.']);
-        }
-        // UPI reference is optional: the customer's app shows it, but technicians can't always note it down.
-        if (in_array($method, ['cheque', 'bank_transfer'], true) && empty($meta['reference_no'])) {
-            $label = ['cheque' => 'Cheque number', 'bank_transfer' => 'Bank reference / UTR'][$method];
-            throw ValidationException::withMessages(['reference_no' => "$label is required."]);
-        }
+        $this->assertReference($method, $meta['reference_no'] ?? null);
 
-        $payment = DB::transaction(function () use ($invoice, $amount, $method, $meta) {
+        return DB::transaction(function () use ($invoice, $amount, $method, $meta) {
             $invoice = Invoice::whereKey($invoice->id)->lockForUpdate()->firstOrFail();
-            if ($amount > $invoice->balance_amount) {
-                throw ValidationException::withMessages([
-                    'amount' => 'Amount exceeds the balance due ('.Money::format($invoice->balance_amount, $this->currency($invoice)).').',
-                ]);
-            }
+            $this->assertWithinBalance($invoice, $amount, $invoice->balance_amount);
 
             $tenant = Tenant::cached($invoice->tenant_id);
             $payment = Payment::create([
@@ -55,7 +99,9 @@ class PaymentService
                 'receipt_number' => DocumentNumber::next($tenant, 'receipt'),
                 'reference_no' => $meta['reference_no'] ?? null,
                 'status' => 'success',
-                'collected_by' => $meta['collected_by'] ?? auth()->id(),
+                // Given but empty: nobody's in particular, taken at the office counter.
+                'collected_by' => array_key_exists('collected_by', $meta) ? $meta['collected_by'] : auth()->id(),
+                'entered_by' => auth()->id(),
                 'remarks' => $meta['remarks'] ?? null,
                 'paid_at' => $meta['paid_at'] ?? now(),
             ]);
@@ -63,10 +109,139 @@ class PaymentService
 
             return $payment;
         });
+    }
 
-        $this->notifyReceived($invoice->fresh(), $payment);
+    /**
+     * When the money was received: a day picked on the form (at the current time of day), or a local date and time.
+     *
+     * @throws ValidationException when it is in the future
+     */
+    public function receivedAt(?string $value, string $tz, string $field = 'paid_at'): CarbonImmutable
+    {
+        $now = CarbonImmutable::now();
+        if (! $value) {
+            return $now;
+        }
+        $at = CarbonImmutable::parse($value, $tz);
+        $dayOnly = (bool) preg_match('/^\d{4}-\d{2}-\d{2}$/', $value);
+        if ($dayOnly ? $value > $now->timezone($tz)->toDateString() : $at->isFuture()) {
+            throw ValidationException::withMessages([$field => 'The day the money was received can’t be in the future.']);
+        }
 
-        return $payment;
+        return $dayOnly ? LocalDay::at($value, $now, $tz) : $at->utc();
+    }
+
+    /**
+     * Refuse to put money on a day that is already counted: a closed office day, or a past day the technician has
+     * handed over. Money a technician takes today is always fine: it goes into their next handover.
+     *
+     * @throws ValidationException
+     */
+    public function assertDayOpen(?User $collector, CarbonImmutable $at, string $tz, string $field = 'paid_at'): void
+    {
+        $day = $at->timezone($tz)->toDateString();
+        $past = $day < CarbonImmutable::now($tz)->toDateString();
+        $technician = $collector?->isTechnician() ? $collector : null;
+
+        if (! $technician || $past) {
+            app(OfficeDayCloseService::class)->assertOpen($day, $field);
+        }
+        if ($technician && $past && CashClose::where('technician_id', $technician->id)->whereDate('close_date', '>=', $day)->exists()) {
+            throw ValidationException::withMessages([$field => "{$technician->name} has already handed over the cash for ".$at->timezone($tz)->format('j M Y')
+                .'. Choose a day after their last handover, or revert that handover first.']);
+        }
+    }
+
+    /**
+     * Correct a receipt typed wrong: the day, who collected, how it was paid, or one receipt that was really part one
+     * way and part another. The amount received stays the same, so the invoice's balance does too.
+     *
+     * @param  array{paid_on: string, collected_by: ?int, method: string, reference_no?: ?string, split_amount?: ?int, split_method?: ?string, split_reference?: ?string, reason: string}  $data
+     */
+    public function correct(Payment $payment, array $data): Payment
+    {
+        return DB::transaction(function () use ($payment, $data) {
+            $payment = Payment::whereKey($payment->id)->lockForUpdate()->firstOrFail();
+            if ($payment->status !== 'success' || ! in_array($payment->method, PaymentMethod::offline(), true)) {
+                throw ValidationException::withMessages(['payment' => 'Online payments can’t be changed here.']);
+            }
+            if ($payment->cash_close_id) {
+                throw ValidationException::withMessages(['payment' => 'This receipt is part of a technician’s cash handover. Revert the handover first, then correct it.']);
+            }
+
+            $tenant = Tenant::cached($payment->tenant_id);
+            $tz = $tenant->timezone;
+            $was = CarbonImmutable::instance($payment->paid_at);
+            $wasDay = $was->timezone($tz)->toDateString();
+            // As in assertDayOpen(): the office's count of today leaves out what technicians still hold.
+            if (! $payment->collector?->isTechnician() || $wasDay < CarbonImmutable::now($tz)->toDateString()) {
+                app(OfficeDayCloseService::class)->assertOpen($wasDay, 'paid_on');
+            }
+
+            $collector = empty($data['collected_by']) ? null : User::findOrFail($data['collected_by']);
+            $this->receivedAt($data['paid_on'], $tz, 'paid_on');
+            $at = $data['paid_on'] === $wasDay ? $was : LocalDay::at($data['paid_on'], $was, $tz);
+            if ($data['paid_on'] !== $wasDay || $collector?->id !== $payment->collected_by) {
+                $this->assertDayOpen($collector, $at, $tz, 'paid_on');
+            }
+
+            $split = (int) ($data['split_amount'] ?? 0);
+            $this->assertReference($data['method'], $data['reference_no'] ?? null);
+            if ($split) {
+                if ($split >= $payment->amount || $data['split_method'] === $data['method']) {
+                    throw ValidationException::withMessages(['split_amount' => 'The second part must be less than the receipt and paid a different way.']);
+                }
+                $this->assertReference($data['split_method'], $data['split_reference'] ?? null, 'split_reference');
+            }
+
+            $figures = fn (Payment $p) => ['amount' => $p->amount, 'method' => $p->method, 'reference_no' => $p->reference_no, 'collected_by' => $p->collected_by, 'paid_at' => $p->paid_at->toIso8601String()];
+            $before = $figures($payment);
+            $payment->update([
+                'amount' => $payment->amount - $split,
+                'method' => $data['method'],
+                'reference_no' => $data['reference_no'] ?? null,
+                'collected_by' => $collector?->id,
+                'paid_at' => $at,
+            ]);
+            $second = $split ? Payment::create([
+                'invoice_id' => $payment->invoice_id,
+                'job_visit_id' => $payment->job_visit_id,
+                'amount' => $split,
+                'method' => $data['split_method'],
+                'receipt_number' => DocumentNumber::next($tenant, 'receipt'),
+                'reference_no' => $data['split_reference'] ?? null,
+                'status' => 'success',
+                'collected_by' => $collector?->id,
+                'entered_by' => auth()->id(),
+                'remarks' => $payment->remarks,
+                'paid_at' => $at,
+            ]) : null;
+            Audit::log('payment.corrected', $payment, ['reason' => $data['reason'], 'before' => $before, 'after' => $figures($payment)]
+                + ($second ? ['split' => ['receipt_number' => $second->receipt_number] + $figures($second)] : []));
+
+            return $payment;
+        });
+    }
+
+    /** UPI reference is optional: the customer's app shows it, but technicians can't always note it down. */
+    private function assertReference(string $method, ?string $reference, string $field = 'reference_no'): void
+    {
+        $label = ['cheque' => 'Cheque number', 'bank_transfer' => 'Bank reference / UTR'][$method] ?? null;
+        if ($label && ! $reference) {
+            throw ValidationException::withMessages([$field => "$label is required."]);
+        }
+    }
+
+    private function assertWithinBalance(Invoice $invoice, int $amount, int $balance): void
+    {
+        if ($amount <= 0) {
+            throw ValidationException::withMessages(['amount' => 'Amount must be greater than zero.']);
+        }
+        if ($amount > $balance) {
+            throw ValidationException::withMessages([
+                'amount' => 'Amount exceeds the balance due ('.Money::format($balance, $this->currency($invoice)).').',
+            ]);
+        }
     }
 
     /** Start a hosted-checkout payment for the invoice balance (FR-10.4). */
@@ -158,18 +333,27 @@ class PaymentService
 
         $payment->refresh();
         if ($changed) {
-            $this->notifyReceived(Invoice::findOrFail($payment->invoice_id), $payment);
+            $this->notifyReceived([$payment]);
         }
 
         return $payment;
     }
 
-    private function notifyReceived(Invoice $invoice, Payment $payment): void
+    /**
+     * One message for one collection: the total, and how much was paid each way when it was more than one.
+     *
+     * @param  non-empty-list<Payment>  $payments
+     */
+    private function notifyReceived(array $payments): void
     {
-        $this->notifications->notifyInvoiceCustomer($invoice, 'payment_received', [
-            'amount' => Money::format($payment->amount, $this->currency($invoice)),
-            'invoice_number' => $invoice->invoice_number,
-            'receipt_number' => $payment->receipt_number,
+        $payments = collect($payments);
+        $invoices = Invoice::findMany($payments->pluck('invoice_id')->unique());
+        $money = fn (Collection $paid) => Money::format((int) $paid->sum('amount'), $this->currency($invoices->first()));
+        $ways = $payments->groupBy('method')->map(fn (Collection $paid, string $method) => $money($paid).' '.($method === PaymentMethod::Upi->value ? 'UPI' : str_replace('_', ' ', $method)));
+        $this->notifications->notifyInvoiceCustomer($invoices->first(), 'payment_received', [
+            'amount' => $money($payments).($ways->count() > 1 ? " ({$ways->implode(' + ')})" : ''),
+            'invoice_number' => $invoices->implode('invoice_number', ', '),
+            'receipt_number' => $payments->implode('receipt_number', ', '),
         ]);
     }
 

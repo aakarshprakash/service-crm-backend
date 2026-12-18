@@ -267,6 +267,28 @@ class TechnicianAppFlowTest extends TestCase
         $this->forgetGuards()->actingAsUser($this->tech)->postJson("/api/v1/jobs/{$closed->id}/customer-location", ['lat' => 1, 'lng' => 2])->assertStatus(422);
     }
 
+    public function test_technician_adds_the_customers_alternate_number(): void
+    {
+        [$job] = $this->jobWithProduct();
+        $customer = $this->inTenant($this->ctx['tenant'], fn () => tap($job->customer()->first())->update(['phone' => '9876543210', 'alt_phone' => null]));
+        $this->actingAsUser($this->tech);
+        $url = "/api/v1/jobs/{$job->id}/alternate-number";
+        $this->postJson($url, ['alt_phone' => '9811122233'])->assertOk()->assertJsonPath('data.alt_phone', '9811122233');
+        $this->assertSame('9811122233', $customer->refresh()->alt_phone);
+
+        $this->postJson($url, [])->assertStatus(422)->assertJsonValidationErrors('alt_phone');
+        $this->postJson($url, ['alt_phone' => '98111'])->assertStatus(422)->assertJsonPath('errors.alt_phone.0', 'Enter a valid phone number, e.g. 9876543210.');
+        // The same number again, also with the country code in front, helps nobody.
+        $this->postJson($url, ['alt_phone' => '+919876543210'])->assertStatus(422)->assertJsonValidationErrors('alt_phone');
+        $this->assertSame('9811122233', $customer->refresh()->alt_phone);
+
+        $other = $this->makeUser($this->ctx['tenant'], Role::Technician);
+        $this->forgetGuards()->actingAsUser($other)->postJson($url, ['alt_phone' => '9811122244'])->assertNotFound();
+
+        $closed = $this->makeJob($this->ctx['tenant'], $customer, $this->tech, ['status' => 'completed']);
+        $this->forgetGuards()->actingAsUser($this->tech)->postJson("/api/v1/jobs/{$closed->id}/alternate-number", ['alt_phone' => '9811122244'])->assertStatus(422);
+    }
+
     public function test_cancel_request_from_the_job_needs_a_reason_and_waits_for_approval(): void
     {
         [$job] = $this->jobWithProduct();

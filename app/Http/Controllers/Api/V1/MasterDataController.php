@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\V1;
 use App\Enums\Role;
 use App\Http\Controllers\Controller;
 use App\Models\ActionTakenOption;
+use App\Models\BillHead;
 use App\Models\Branch;
 use App\Models\Brand;
 use App\Models\ComplaintSummary;
@@ -54,6 +55,7 @@ class MasterDataController extends Controller
         'leave-types' => LeaveType::class,
         'holidays' => Holiday::class,
         'shifts' => Shift::class,
+        'bill-heads' => BillHead::class,
     ];
 
     /** All active lookups in one call for forms (cached per request by the client). */
@@ -82,6 +84,8 @@ class MasterDataController extends Controller
                 ->orderByDesc('latest')->limit(500)->get(['model_no', 'brand_id'])
                 ->map(fn ($r) => ['model_no' => $r->model_no, 'brand_id' => $r->brand_id]),
             'shifts' => Shift::where('is_active', true)->orderBy('start_time')->get(['id', 'name', 'start_time', 'end_time', 'grace_minutes', 'is_default']),
+            // Charges with their usual amount, picked when billing a visit.
+            'bill_heads' => BillHead::where('is_active', true)->orderBy('name')->get(['id', 'name', 'amount']),
             'photo_types' => $tenant->photoTypes(),
             'photo_labels' => (object) $tenant->setting('photo_labels', []),
             // Whether staff can choose GST / non-GST on a bill, and what a walk-in bill starts as.
@@ -119,6 +123,8 @@ class MasterDataController extends Controller
             'job_manual_status' => (bool) $tenant->setting('jobs.manual_status'),
             // What the technician app shows: changed in Settings, no app update needed.
             'tech_app' => ['show_leave' => (bool) $tenant->setting('tech_app.show_leave'), 'gst_bills' => (bool) $tenant->setting('tech_app.gst_bills', true)],
+            'job_blink_unassigned' => (bool) $tenant->setting('jobs.blink_unassigned', true),
+            'job_pre_invoice' => (bool) $tenant->setting('jobs.pre_invoice'),
             'job_age' => [
                 'warning' => (int) $tenant->setting('jobs.age_warning'),
                 'old' => (int) $tenant->setting('jobs.age_old'),
@@ -328,6 +334,11 @@ class MasterDataController extends Controller
                 'code' => ['nullable', 'string', 'max:10'],
                 'annual_quota' => ['nullable', 'numeric', 'min:0', 'max:365'],
                 'is_paid' => ['boolean'],
+                'is_active' => ['boolean'],
+            ],
+            'bill-heads' => [
+                'name' => [$sometimes, 'string', 'max:100', $uniqueName],
+                'amount' => [$sometimes, 'integer', 'min:0', 'max:100000000'],
                 'is_active' => ['boolean'],
             ],
             'holidays' => [

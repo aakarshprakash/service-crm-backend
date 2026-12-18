@@ -363,12 +363,12 @@ class ReportService
         $rows = $slips->map(fn ($p) => [
             'month' => $p->month, 'name' => $p->staff, 'status' => ucfirst($p->run_status), 'present' => $p->present_days, 'lop_days' => $p->lop_days,
             'gross' => $p->gross, 'bonus' => $p->bonus, 'deductions' => array_sum(array_column($p->deductions ?? [], 'amount')) + $p->other_deduction,
-            'lop' => $p->lop_amount, 'net' => $p->net_pay,
+            'lop' => $p->lop_amount, 'advance' => $p->advance_recovery, 'net' => $p->net_pay,
         ]);
 
         return new ReportResult([
             'month' => ['Month'], 'name' => ['Staff'], 'status' => ['Payroll'], 'present' => ['Present', 'quantity'], 'lop_days' => ['LOP days', 'quantity'],
-            'gross' => ['Gross', 'money'], 'bonus' => ['Bonus', 'money'], 'deductions' => ['Deductions', 'money'], 'lop' => ['Loss of pay', 'money'], 'net' => ['Net pay', 'money'],
+            'gross' => ['Gross', 'money'], 'bonus' => ['Bonus', 'money'], 'deductions' => ['Deductions', 'money'], 'lop' => ['Loss of pay', 'money'], 'advance' => ['Advance taken back', 'money'], 'net' => ['Net pay', 'money'],
         ], $rows->all(), ['Payslips' => $rows->count(), 'Gross' => $this->money($rows->sum('gross')), 'Net pay' => $this->money($rows->sum('net'))]);
     }
 
@@ -856,7 +856,7 @@ class ReportService
     {
         $visits = JobVisit::with([
             'job:id,crm_call_id,customer_id,branch_id,complaint_type_id,status', 'job.customer:id,name,phone', 'job.branch:id,name',
-            'job.complaintType:id,name', 'technician:id,name', 'actionTaken:id,name', 'inventoryUsage.item:id,name,unit_of_measure',
+            'job.complaintType:id,name', 'technician:id,name', 'actionTaken:id,name', 'inventoryUsage.item:id,name,unit_of_measure', 'charges',
             'payments' => fn ($q) => $q->where('status', 'success'),
         ])
             ->whereNotNull('end_time')
@@ -879,7 +879,8 @@ class ReportService
             'duration' => $v->duration_seconds ? (int) round($v->duration_seconds / 60) : null,
             'visit_status' => ucfirst($v->status),
             'action_taken' => $v->actionTaken?->name,
-            'items_used' => $v->inventoryUsage->map(fn ($u) => $u->item?->name.' × '.rtrim(rtrim(number_format($u->quantity, 3, '.', ''), '0'), '.').' '.$u->item?->unit_of_measure)->implode('; '),
+            'items_used' => $v->inventoryUsage->map(fn ($u) => $u->item?->name.' × '.rtrim(rtrim(number_format($u->quantity, 3, '.', ''), '0'), '.').' '.$u->item?->unit_of_measure)
+                ->concat($v->charges->where('type', 'part')->map(fn ($c) => $c->description.' × '.rtrim(rtrim(number_format($c->quantity, 3, '.', ''), '0'), '.')))->implode('; '),
             'labour' => $v->labour_charge,
             'spare' => $v->spare_charge,
             'total' => $v->total_charge,

@@ -28,10 +28,11 @@
     }
     $fmt = fn ($n) => rtrim(rtrim(number_format((float) $n, 1), '0'), '.');
     $earnings = $slip->earnings ?? [];
-    if ($slip->bonus > 0) { $earnings[] = ['name' => 'Bonus / incentive', 'amount' => $slip->bonus]; }
+    foreach ($slip->adjustmentLines() as $line) { if ($line['type'] === 'earning') { $earnings[] = $line; } }
     $deductions = $slip->deductions ?? [];
     if ($slip->lop_amount > 0) { $deductions[] = ['name' => 'Loss of pay ('.$fmt($slip->lop_days).' days)', 'amount' => $slip->lop_amount]; }
-    if ($slip->other_deduction > 0) { $deductions[] = ['name' => 'Other deductions', 'amount' => $slip->other_deduction]; }
+    foreach ($slip->adjustmentLines() as $line) { if ($line['type'] === 'deduction') { $deductions[] = $line; } }
+    if ($slip->advance_recovery > 0) { $deductions[] = ['name' => 'Salary advance taken back', 'amount' => $slip->advance_recovery]; }
     $rows = max(count($earnings), count($deductions));
 @endphp
 

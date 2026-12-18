@@ -7,7 +7,6 @@ use App\Enums\PaymentMethod;
 use App\Models\ActionTakenOption;
 use App\Models\CustomerProduct;
 use App\Models\InventoryItem;
-use App\Models\Invoice;
 use App\Models\JobImage;
 use App\Models\JobInventoryUsage;
 use App\Models\JobVoiceNote;
@@ -19,6 +18,7 @@ use App\Models\User;
 use App\Support\ImageOptimizer;
 use App\Support\Money;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -35,6 +35,7 @@ class VisitService
         private InvoiceService $invoices,
         private PaymentService $payments,
         private NotificationService $notifications,
+        private VisitBillService $bill,
     ) {}
 
     public function start(ServiceJob $job, User $technician, array $data): JobVisit
@@ -48,7 +49,7 @@ class VisitService
             if (! in_array($job->status, [JobStatus::Open, JobStatus::Pending, JobStatus::PartPending], true)) {
                 throw ValidationException::withMessages(['job' => $job->status === JobStatus::InProgress
                     ? 'A visit is already in progress for this job.'
-                    : 'This job is '.$job->status->value.'.']);
+                    : 'This job is '.str_replace('_', ' ', $job->status->value).'.']);
             }
             if ($job->needs_resume_approval) {
                 throw ValidationException::withMessages(['job' => 'This job was left '.str_replace('_', ' ', $job->status->value).'. Ask the office to approve it before the next visit.']);
@@ -79,6 +80,7 @@ class VisitService
             ]);
 
             $this->carryOver($job, $visit);
+            $this->bill->prefill($visit, $job, $technician);
 
             $job->service_type = $data['service_type'];
             // The go-ahead covers this one visit: left pending again, the next one needs another.
@@ -228,6 +230,31 @@ class VisitService
             $this->jobs->requestCancel($job, $reason, $technician->id);
 
             return $job;
+        });
+    }
+
+    /** The technician moves their own job's visit. A visit already running closes unbilled: nothing was done. */
+    public function reschedule(ServiceJob $job, User $technician, Carbon $when, string $reason): ServiceJob
+    {
+        return DB::transaction(function () use ($job, $technician, $when, $reason) {
+            $job = ServiceJob::whereKey($job->id)->lockForUpdate()->firstOrFail();
+            if ($job->assigned_technician_id !== $technician->id) {
+                throw ValidationException::withMessages(['job' => 'This job is not assigned to you.']);
+            }
+            $visit = null;
+            if ($job->status === JobStatus::InProgress) {
+                $visit = JobVisit::where('job_id', $job->id)->where('status', 'in_progress')->lockForUpdate()->first();
+                if (! $visit || $visit->technician_id !== $technician->id) {
+                    throw ValidationException::withMessages(['job' => 'Another visit is running on this job.']);
+                }
+                if ($visit->inventoryUsage()->exists()) {
+                    throw ValidationException::withMessages(['job' => 'Remove the parts taken from stock on the Spare parts page first.']);
+                }
+            } elseif (! in_array($job->status, [JobStatus::Open, JobStatus::Pending, JobStatus::PartPending], true)) {
+                throw ValidationException::withMessages(['job' => 'This job is '.str_replace('_', ' ', $job->status->value).'.']);
+            }
+
+            return $this->jobs->rescheduleByTechnician($job, $visit, $when, $reason, $technician);
         });
     }
 
@@ -416,9 +443,23 @@ class VisitService
             $this->ensureOpen($visit);
             $job = ServiceJob::whereKey($visit->job_id)->lockForUpdate()->firstOrFail();
 
-            $usageTotal = (int) $visit->inventoryUsage()->sum('total_price');
-            $labour = (int) ($data['labour_charge'] ?? 0);
-            $spare = array_key_exists('spare_charge', $data) && $data['spare_charge'] !== null ? (int) $data['spare_charge'] : $usageTotal;
+            // Nothing is billed on a job being cancelled: charges filled in or typed go with the request. Parts taken
+            // from stock are sent back by the technician first (below), so the stock stays right.
+            if ($status === 'cancelled') {
+                $visit->charges()->delete();
+            }
+            if (isset($data['charges']) && $status !== 'cancelled') {
+                // The bill as lines: the visit's charges are these, and its spares are the parts on it.
+                $labour = $this->bill->saveCharges($visit, $data['charges']);
+                $spare = $visit->spareTotal();
+            } else {
+                // App versions from before bill lines send one amount for each.
+                $labour = (int) ($data['labour_charge'] ?? 0);
+                $spare = isset($data['spare_charge']) ? (int) $data['spare_charge'] : $visit->spareTotal();
+                if ($labour !== (int) $visit->charges()->where('type', 'service')->sum('total_price')) {
+                    $visit->charges()->where('type', 'service')->delete();
+                }
+            }
             $method = $data['payment_method'] ?? null;
             $collect = (int) ($data['amount_collected'] ?? 0);
 
@@ -461,7 +502,8 @@ class VisitService
                 'end_lng' => $data['lng'] ?? null,
             ])->save();
 
-            // The customer usually gives this code once the work is done.
+            // The customer usually gives this code once the work is done. The app asks for it only on a completed visit;
+            // one typed in an older version is kept whatever the result.
             if (! empty($data['customer_satisfaction_code'])) {
                 $job->customer_satisfaction_code = $data['customer_satisfaction_code'];
             }
@@ -479,17 +521,12 @@ class VisitService
 
             // The technician picks the bill type when the bill is first made. Once it exists it may
             // already be with the customer, so changing it is for accounts (invoices.change_bill_type).
-            $newBill = ! Invoice::where('job_id', $job->id)->exists();
-            // The technician's choice goes in when the bill is made, so it is numbered in the right series.
-            $choice = $newBill && $status !== 'cancelled' && isset($data['is_gst']) ? (bool) $data['is_gst'] : null;
-            // GST inclusive / exclusive works the same way: chosen once, with the new bill.
-            $style = $newBill && $status !== 'cancelled' && isset($data['prices_include_gst']) ? (bool) $data['prices_include_gst'] : null;
-            $invoice = $this->invoices->syncForJob($job, $choice, $style, $visit);
-            if ($invoice && $newBill && $status !== 'cancelled' && isset($data['is_gst'])) {
-                $invoice = $this->invoices->changeBillType($invoice, (bool) $data['is_gst']);
-            }
+            // The technician's choice goes in when the bill is made, so it is numbered in the right series. GST
+            // inclusive / exclusive works the same way: chosen once, with the new bill.
+            $choice = fn (string $key) => isset($data[$key]) ? (bool) $data[$key] : null;
+            $invoice = $status === 'cancelled' ? $job->invoice()->first() : $this->invoices->syncForJob($job, $choice('is_gst'), $choice('prices_include_gst'), (bool) ($data['new_invoice'] ?? false));
 
-            $payment = null;
+            $payments = [];
             if ($collect > 0) {
                 if (! $invoice) {
                     throw ValidationException::withMessages(['amount_collected' => 'Nothing to collect: total charge is zero.']);
@@ -498,16 +535,16 @@ class VisitService
                     throw ValidationException::withMessages(['payment_method' => 'Select cash, UPI, cheque or bank transfer for the amount collected.']);
                 }
                 // Collections made after the day's cash close roll into the next close.
-                $payment = $this->payments->recordOffline($invoice, $collect, $method, [
+                $payments = $this->payments->recordWithUpi($invoice, $collect, $method, (int) ($data['upi_amount'] ?? 0), $data['upi_reference'] ?? null, [
                     'job_visit_id' => $visit->id,
                     'reference_no' => $data['payment_reference'] ?? null,
                     'collected_by' => $technician->id,
                     'remarks' => 'Collected at visit',
-                ]);
+                ], $job->invoices()->whereKeyNot($invoice->id)->where('balance_amount', '>', 0)->get());
                 $invoice->refresh();
             }
 
-            return ['visit' => $visit->fresh(['actionTaken']), 'job' => $job, 'invoice' => $invoice, 'payment' => $payment];
+            return ['visit' => $visit->fresh(['actionTaken']), 'job' => $job, 'invoice' => $invoice, 'payment' => $payments[0] ?? null, 'payments' => $payments];
         });
 
         $this->notifyCompletion($result['job'], $result['invoice'], $data['payment_method'] ?? null);
