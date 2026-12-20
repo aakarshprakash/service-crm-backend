@@ -3,6 +3,9 @@
 ## Unreleased
 
 ### Added
+- `GET /dashboard/technician` carries `activity` (`completed` today, `left`, `pending`) for the technician app's "Today's activity": the jobs of today's list, overdue ones included, plus what was finished today.
+- With "Fill in parts that were ordered" on, a visit no longer starts with a part the office has already put on an invoice of the job.
+- **Pop-up notifications in the browser.** `GET /auth/web-push` (public key), `POST /auth/web-push` (`endpoint`, `keys.p256dh`, `keys.auth`), `DELETE /auth/web-push` and `POST /auth/web-push/test`. New table `web_push_subscriptions`, one row per browser, tied to the sign-in (`access_token_id`): signing out, a remote sign-out or an expired session stops the pop-ups. Standard Web Push (`minishlink/web-push`); the server makes its own key pair on first use in `storage/app/private/webpush.json`, so nothing is set up in Firebase. On wherever `PUSH_DRIVER=fcm`.
 - **Office photos on a job.** `POST /jobs/{id}/photos` (`type` = a photo section, `image`) and `DELETE /jobs/{id}/photos/{imageId}` (`jobs.manage`), in any status, completed included: for a photo the technician forgot or a document the customer found later. The photo goes on the job's last visit (or the job itself before any visit); a signature can't be removed. Each change is written to the job's activity ("Photo added from the office: Bill"). Up to 60 photos per job.
 - **Order part: warranty, cost and more statuses.** `job_parts.coverage` (`warranty` / `non_warranty`, blank = not set) and `job_parts.cost` (minor units). Both are optional and left as they are when a request leaves them out (older Manager apps). New statuses `reordered` (told to the technician like an order), `returned` and `cancelled` (written to the activity). Returned and cancelled parts don't count in the job list's `parts_count` / `parts_waiting_count`, the `part_order` filter or "All parts arrived".
 - `PATCH /my/expenses/{id}`: the claimant corrects their own expense claim (category, amount, date, job, note) while it waits for approval. Refused once decided or once it is in a submitted cash close (the office corrects it then); written to the audit log as `expense_claim.edited_by_claimant`. A new receipt still goes through `POST /my/expenses/{id}/receipt`, which replaces the old one.
@@ -10,6 +13,8 @@
 - The job list's customer carries `alt_phone` (the technician app's call button for the alternate number).
 
 ### Changed
+- **Notifications go out at once.** Push, SMS, WhatsApp and email are sent right after the response that caused them, instead of when cron next starts the queue worker (every 15 minutes on the live server, so a push took 7 minutes on average). The queued job is now the safety net and the retry. `MESSAGING_IMMEDIATE=false` goes back to queue-only. In `notification_logs`, `queued` now means still to be sent or retried; `failed` is final.
+- A push that can never work (wrong Firebase key, phone signed out since) is not retried.
 - **A technician's job timeline shows only their own entries.** `GET /jobs/{id}` for a technician returns the `status_history` rows they made, plus the notes the office wrote on the job. The office's own activity (assigning, edits, parts, photos…) and other technicians' entries are left out. The office still gets everything.
 - **No empty cash close.** `POST /accounts/cash-close` refuses (422 on `date`) a day with nothing in it: no receipts of any method, no expense claims, no money or expenses from the office, and nothing carried forward. It used to create a ₹0 handover the office then had to "count". A day with only UPI / bank receipts, or with an undeposited balance carried from earlier, still closes. Applies to the office's force-close too.
 - **Rescheduling keeps the job's status.** An Open job moved to a later day stays Open (it used to become Pending); no visit has happened.
@@ -52,6 +57,7 @@
 - `POST /auth/logout` accepts `device_token` so the phone stops receiving the signed-out user's notifications.
 
 ### Fixed
+- **A visit whose bill is already paid can be closed.** `POST /visits/{id}/complete` no longer asks for `payment_method` when nothing is left to pay on the job (the office took the money on the invoice made before the visit). The app had no payment to ask about, so the technician could not close the visit.
 - **Duplicate saves.** A save that failed to send its notification (e.g. a missing `notification_logs` table) returned 500 after the record was stored, so users pressed Save again and made copies. Customer and staff notifications are now best effort (logged, never fail the save); OTP still fails loudly.
 - **Save once on slow networks.** Signed-in `POST` requests may carry an `Idempotency-Key` header. A repeat with the same key from the same user replays the first successful answer for 24 hours (header `Idempotent-Replayed: true`); one that arrives while the first is still running gets 409 `save_in_progress`. Failed answers are not kept, so a corrected save can be sent again. CORS allows the header.
 - **Database check.** `php artisan app:db-check` lists any table the migrations create, or column a model saves, that the database lacks (`migrate` cannot see a table dropped after its migration ran). Run it after every deploy or database copy.

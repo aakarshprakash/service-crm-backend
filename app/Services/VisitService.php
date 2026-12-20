@@ -473,9 +473,6 @@ class VisitService
                 }
             }
 
-            if ($labour + $spare > 0 && ! $method) {
-                throw ValidationException::withMessages(['payment_method' => 'Select how the customer is paying.']);
-            }
             if (in_array($method, ['credit', 'online'], true)) {
                 $collect = 0;
             }
@@ -525,6 +522,12 @@ class VisitService
             // inclusive / exclusive works the same way: chosen once, with the new bill.
             $choice = fn (string $key) => isset($data[$key]) ? (bool) $data[$key] : null;
             $invoice = $status === 'cancelled' ? $job->invoice()->first() : $this->invoices->syncForJob($job, $choice('is_gst'), $choice('prices_include_gst'), (bool) ($data['new_invoice'] ?? false));
+
+            // Asked only when there is something left to pay: on a bill the customer already paid the office, the app has
+            // no payment to ask about.
+            if ($labour + $spare > 0 && ! $method && $job->invoices()->where('balance_amount', '>', 0)->exists()) {
+                throw ValidationException::withMessages(['payment_method' => 'Select how the customer is paying.']);
+            }
 
             $payments = [];
             if ($collect > 0) {

@@ -40,7 +40,7 @@ class VisitBillService
             }
         }
         if ($tenant->setting('jobs.prefill_parts')) {
-            $this->fromOrderedParts($visit, $job, $named);
+            $this->fromOrderedParts($visit, $job, [...$named, ...$this->billedByOffice($job)]);
         }
     }
 
@@ -86,6 +86,14 @@ class VisitBillService
             $this->inventory->technicianHolds($technician->id, $line->item_id) >= $line->quantity => $this->inventory->consumeFromTechnician($visit, $line->item, $technician->id, $line->quantity, $line->unit_price, $technician->id),
             default => $this->inventory->consumeForVisit($visit, $line->item, (int) $branchId, $line->quantity, $line->unit_price, $technician->id),
         };
+    }
+
+    /** Names of the parts on invoices the office made for the job: the visit must not charge them again. */
+    private function billedByOffice(ServiceJob $job): array
+    {
+        return InvoiceItem::whereIn('invoice_id', $job->invoices()->reorder()->select('id'))->where('type', 'part')->with('item:id,name')->get()
+            ->flatMap(fn (InvoiceItem $line) => [$line->description, $line->item?->name])
+            ->filter()->map(fn (string $name) => mb_strtolower(trim($name)))->all();
     }
 
     /**

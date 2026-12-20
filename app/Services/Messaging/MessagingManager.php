@@ -29,6 +29,7 @@ class MessagingManager
             'whatsapp:twilio' => new TwilioSmsProvider(config('services.twilio'), whatsapp: true),
             'whatsapp:meta' => new WhatsAppCloudProvider(config('services.whatsapp')),
             'push:fcm' => new FcmProvider(config('services.fcm')),
+            'web_push:webpush' => app(WebPushProvider::class),
             default => new LogProvider($channel),
         };
     }

@@ -14,7 +14,7 @@ class FcmProvider implements MessagingProviderInterface
     {
         $credentials = $this->credentials($meta['app'] ?? null);
         if (! $credentials) {
-            return ['ok' => false, 'error' => 'FCM credentials file missing or invalid'];
+            return ['ok' => false, 'permanent' => true, 'error' => 'FCM credentials file missing or invalid'];
         }
 
         $response = Http::timeout(10)->withToken($this->accessToken($credentials))
@@ -39,6 +39,8 @@ class FcmProvider implements MessagingProviderInterface
             'error' => $response->json('error.message') ?? 'FCM HTTP '.$response->status(),
             // The app was uninstalled or the token rotated: stop sending to it.
             'invalid_token' => $code === 'UNREGISTERED' || ($code === 'INVALID_ARGUMENT' && str_contains((string) $response->json('error.message'), 'registration token')),
+            // E.g. "SenderId mismatch" (wrong project's key): sending it again can't help.
+            'permanent' => in_array($response->status(), [400, 403, 404], true),
         ];
     }
 

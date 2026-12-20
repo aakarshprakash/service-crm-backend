@@ -222,6 +222,23 @@ class VisitBillTest extends TestCase
             ->assertOk()->assertJsonPath('data.invoice.payment_status', 'paid')->assertJsonPath('data.invoice.paid_amount', 80000);
     }
 
+    public function test_a_visit_whose_bill_is_already_paid_closes_without_asking_how_the_customer_pays(): void
+    {
+        $this->settings(['pre_invoice' => true]);
+        $job = $this->job();
+        $items = [['type' => 'service', 'description' => 'Service charge', 'quantity' => 1, 'unit_price' => 80000]];
+        $pre = $this->as($this->admin)->postJson("/api/v1/jobs/{$job->id}/pre-invoice", ['items' => $items])->json('data.id');
+        $this->postJson("/api/v1/invoices/{$pre}/pay", ['amount' => 80000, 'method' => 'cash'])->assertSuccessful();
+
+        // Nothing is left to pay, so the app has no payment to ask about.
+        $visit = $this->start($job->id);
+        $charge = fn (int $price) => ['charges' => [['description' => 'Service charge', 'unit_price' => $price]], 'new_invoice' => true, 'payment_method' => null, 'amount_collected' => 0];
+        // More work than was paid for: there is something to collect, so they must say how.
+        $this->close($visit['id'], $charge(90000))->assertStatus(422)->assertJsonValidationErrors('payment_method');
+        $this->close($visit['id'], $charge(80000))->assertOk()
+            ->assertJsonPath('data.invoice.id', $pre)->assertJsonPath('data.invoice.balance_amount', 0)->assertJsonPath('data.job.status', 'completed');
+    }
+
     public function test_parts_that_arrived_for_the_job_are_filled_in_once(): void
     {
         $job = $this->job();
@@ -242,6 +259,21 @@ class VisitBillTest extends TestCase
         $this->close($visit['id'], ['status' => 'pending', 'payment_method' => null])->assertOk();
 
         $this->assertCount(0, $this->start($job->id)['charges'], 'Already on the earlier visit');
+    }
+
+    public function test_an_arrived_part_the_office_already_billed_is_not_filled_in_again(): void
+    {
+        $this->settings(['prefill_parts' => true]);
+        $job = $this->job();
+        $this->inTenant($this->tenant, function () use ($job) {
+            foreach (['Compressor', 'Fan blade'] as $name) {
+                JobPart::create(['job_id' => $job->id, 'part_name' => $name, 'status' => 'received', 'quantity_needed' => 1, 'quantity_received' => 1]);
+            }
+        });
+        $this->as($this->admin)->postJson("/api/v1/jobs/{$job->id}/invoice", ['is_gst' => false, 'payment_method' => 'credit',
+            'items' => [['type' => 'part', 'description' => 'compressor ', 'quantity' => 1, 'unit_price' => 450000]]])->assertCreated();
+
+        $this->assertSame(['Fan blade'], array_column($this->start($job->id)['charges'], 'description'));
     }
 
     public function test_app_versions_without_bill_lines_still_bill_one_amount(): void

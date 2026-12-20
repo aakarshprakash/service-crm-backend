@@ -100,6 +100,11 @@ Route::prefix('v1')->group(function () {
             // 2.1.2 re-register the push token in a loop, which must not lock the user out.
             Route::post('device', [AuthController::class, 'registerDevice'])->withoutMiddleware('throttle:api')->middleware('throttle:device');
             Route::post('device/test', [AuthController::class, 'testPush'])->middleware('throttle:5,1');
+            // Pop-up notifications in the web app.
+            Route::get('web-push', [AuthController::class, 'webPushKey']);
+            Route::post('web-push', [AuthController::class, 'registerBrowser'])->middleware('throttle:20,1');
+            Route::delete('web-push', [AuthController::class, 'unregisterBrowser']);
+            Route::post('web-push/test', [AuthController::class, 'testBrowserPush'])->middleware('throttle:5,1');
             // Own signed-in devices: see them and sign out the others.
             Route::get('sessions', [AuthController::class, 'sessions']);
             Route::delete('sessions/{id}', [AuthController::class, 'revokeSession'])->whereNumber('id');

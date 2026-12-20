@@ -9,6 +9,8 @@ use App\Models\DeviceToken;
 use App\Models\SubscriptionPlan;
 use App\Models\Tenant;
 use App\Models\User;
+use App\Models\WebPushSubscription;
+use App\Services\Messaging\WebPushKeys;
 use App\Services\NotificationService;
 use App\Services\OtpService;
 use App\Services\TenantProvisioningService;
@@ -471,6 +473,56 @@ class AuthController extends Controller
         ], config('services.messaging.push') === 'fcm'
             ? 'Test notification sent. It should arrive in a few seconds.'
             : 'Push is not configured on the server yet (PUSH_DRIVER is not "fcm"). Ask your administrator.');
+    }
+
+    /** What a browser needs to turn on pop-up notifications. Null: not available on this server. */
+    public function webPushKey(WebPushKeys $keys): JsonResponse
+    {
+        return $this->ok(['public_key' => $keys->get()['publicKey'] ?? null]);
+    }
+
+    /** Pop-up notifications on in this browser, until this sign-in ends. */
+    public function registerBrowser(Request $request): JsonResponse
+    {
+        // Servon support signed in as someone must not collect that person's notifications.
+        abort_if(Impersonation::id() !== null, 403, 'Not available while signed in as someone else.');
+        $data = $request->validate([
+            'endpoint' => ['required', 'string', 'max:2000', function (string $attribute, mixed $value, \Closure $fail) {
+                if (! is_string($value) || ! WebPushSubscription::isPushService($value)) {
+                    $fail('This browser is not supported for notifications.');
+                }
+            }],
+            // Fixed lengths: a 65-byte public key and a 16-byte secret, base64url.
+            'keys.p256dh' => ['required', 'string', 'regex:/^B[A-Za-z0-9_-]{86}=?$/'],
+            'keys.auth' => ['required', 'string', 'regex:/^[A-Za-z0-9_-]{22}={0,2}$/'],
+        ]);
+        $session = $request->user()->currentAccessToken();
+        // One row per browser: whoever signed in last on it gets the pop-ups.
+        WebPushSubscription::updateOrCreate(['endpoint_hash' => WebPushSubscription::hash($data['endpoint'])], [
+            'user_id' => $request->user()->id,
+            'access_token_id' => $session instanceof PersonalAccessToken ? $session->id : null,
+            'endpoint' => $data['endpoint'],
+            'p256dh' => $data['keys']['p256dh'],
+            'auth' => $data['keys']['auth'],
+        ]);
+
+        return $this->ok(null, 'Pop-up notifications are on in this browser.');
+    }
+
+    public function unregisterBrowser(Request $request): JsonResponse
+    {
+        $data = $request->validate(['endpoint' => ['required', 'string', 'max:2000']]);
+        $request->user()->webPushSubscriptions()->where('endpoint_hash', WebPushSubscription::hash($data['endpoint']))->delete();
+
+        return $this->ok(null, 'Pop-up notifications are off in this browser.');
+    }
+
+    public function testBrowserPush(Request $request, NotificationService $notifications): JsonResponse
+    {
+        $browsers = $notifications->pushToBrowsers($request->user(), 'test', 'Notifications are working', 'You will get a pop-up like this when something needs you.', ['test' => 1]);
+        abort_if($browsers === 0, 422, 'Turn on pop-up notifications in this browser first.');
+
+        return $this->ok(['browsers' => $browsers], 'Test sent. It should pop up in a few seconds.');
     }
 
     private function attempt(string $email, string $password): User

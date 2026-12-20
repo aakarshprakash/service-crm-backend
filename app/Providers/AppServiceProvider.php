@@ -4,6 +4,7 @@ namespace App\Providers;
 
 use App\Models\User;
 use App\Services\Messaging\MessagingManager;
+use App\Services\Messaging\NotificationDelivery;
 use App\Services\Payments\PaymentGatewayManager;
 use App\Support\TenantContext;
 use Dedoc\Scramble\Scramble;
@@ -29,6 +30,8 @@ class AppServiceProvider extends ServiceProvider
         $this->app->scoped(TenantContext::class);
         $this->app->singleton(PaymentGatewayManager::class);
         $this->app->singleton(MessagingManager::class);
+        // One list of messages to send once the response is out.
+        $this->app->singleton(NotificationDelivery::class);
     }
 
     public function boot(): void
