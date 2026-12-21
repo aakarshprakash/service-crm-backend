@@ -99,8 +99,12 @@ class HardDeleteTest extends TestCase
         $this->assertEquals(3.0, $this->stock());
         $file = $this->inTenant($this->tenant, fn () => JobImage::where('job_id', $job->id)->value('file_path'));
         Storage::disk('private')->assertExists($file);
-        // The technician hands the cash over: the receipt is now in a submitted close.
-        $this->postJson('/api/v1/accounts/cash-close', ['date' => now($this->tenant->timezone)->toDateString(), 'amount_confirmed' => 150000])->assertCreated();
+        // The office adds a second bill, with a part from stock, paid to the technician.
+        $this->forgetGuards()->actingAsUser($this->admin)->postJson("/api/v1/jobs/{$job->id}/invoice", ['items' => [['type' => 'part', 'item_id' => $this->part->id, 'quantity' => 1, 'unit_price' => 20000]],
+            'is_gst' => false, 'payment_method' => 'cash', 'amount_paid' => 20000, 'for_technician' => true])->assertCreated();
+        $this->assertEquals(2.0, $this->stock());
+        // The technician hands the cash over: both receipts are now in a submitted close.
+        $this->forgetGuards()->actingAsUser($this->tech)->postJson('/api/v1/accounts/cash-close', ['date' => now($this->tenant->timezone)->toDateString(), 'amount_confirmed' => 170000])->assertCreated();
 
         $this->switchOn();
         $preview = $this->getJson("/api/v1/hard-delete/job/{$job->id}")->assertOk()->assertJsonPath('data.confirm', $job->crm_call_id)->json('data');

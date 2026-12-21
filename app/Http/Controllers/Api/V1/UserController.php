@@ -11,6 +11,7 @@ use App\Models\ServiceJob;
 use App\Models\User;
 use App\Notifications\UserInvitation;
 use App\Support\Audit;
+use App\Support\Impersonation;
 use App\Support\Sessions;
 use App\Support\TenantContext;
 use Illuminate\Http\JsonResponse;
@@ -165,7 +166,25 @@ class UserController extends Controller
             'password_changed_at' => $user->password_changed_at,
             'must_change_password' => $user->mustChangePassword(),
             'two_factor_enabled' => $user->hasTwoFactor(),
+            'two_factor_method' => $user->hasTwoFactor() ? $user->two_factor_method : null,
         ]);
+    }
+
+    /** For someone who lost the phone or mailbox their sign-in codes go to. They can set it up again. */
+    public function resetTwoFactor(Request $request, int $id): JsonResponse
+    {
+        $user = $this->staff($id);
+        // Servon support, signed in as an admin who is locked out, may switch it off for that admin.
+        if ($user->id === $request->user()->id && Impersonation::id() === null) {
+            throw ValidationException::withMessages(['two_factor' => 'Turn off your own two-step sign-in in My profile.']);
+        }
+        if (! $user->hasTwoFactor()) {
+            throw ValidationException::withMessages(['two_factor' => "{$user->name} does not use two-step sign-in."]);
+        }
+        $user->forceFill(['two_factor_secret' => null, 'two_factor_method' => 'app', 'two_factor_confirmed_at' => null])->save();
+        Audit::log('user.2fa_reset', $user);
+
+        return $this->ok(null, "Two-step sign-in is off for {$user->name}.");
     }
 
     /** Signs the person out of one device (e.g. a lost phone). */

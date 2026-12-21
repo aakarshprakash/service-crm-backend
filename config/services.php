@@ -26,11 +26,15 @@ return [
     /*
     | Messaging provider per channel: log | msg91 | twilio (sms), log | meta | twilio
     | (whatsapp), log | fcm (push). "log" writes to the application log only.
+    | Browser pop-ups (web_push: log | webpush) are on wherever phone push is.
+    | immediate: send right after the response instead of waiting for the queue worker.
     */
     'messaging' => [
         'sms' => env('SMS_DRIVER', 'log'),
         'whatsapp' => env('WHATSAPP_DRIVER', 'log'),
         'push' => env('PUSH_DRIVER', 'log'),
+        'web_push' => env('WEB_PUSH_DRIVER', env('PUSH_DRIVER', 'log') === 'fcm' ? 'webpush' : 'log'),
+        'immediate' => (bool) env('MESSAGING_IMMEDIATE', true),
     ],
     'msg91' => [
         'auth_key' => env('MSG91_AUTH_KEY'),
@@ -49,6 +53,12 @@ return [
         'credentials' => env('FCM_CREDENTIALS', storage_path('app/private/fcm.json')),
         // Servon Manager's Firebase project, if it has its own; falls back to the one above.
         'manager_credentials' => env('FCM_MANAGER_CREDENTIALS', storage_path('app/private/fcm-manager.json')),
+    ],
+    // Browser notifications: the key pair is made on first use and kept in key_file, unless set here.
+    'webpush' => [
+        'public_key' => env('VAPID_PUBLIC_KEY'),
+        'private_key' => env('VAPID_PRIVATE_KEY'),
+        'key_file' => env('VAPID_KEY_FILE', storage_path('app/private/webpush.json')),
     ],
 
     'maps' => [

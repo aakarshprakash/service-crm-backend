@@ -10,12 +10,15 @@ use App\Models\NotificationTemplate;
 use App\Models\ServiceJob;
 use App\Models\Tenant;
 use App\Models\User;
+use App\Models\WebPushSubscription;
+use App\Services\Messaging\NotificationDelivery;
 use App\Support\TenantContext;
+use Illuminate\Support\Facades\DB;
 use Throwable;
 
 /**
  * Event notifications (§5.12). Every message is written to notification_logs
- * first, then delivered by a queued job, so delivery status is visible per tenant.
+ * first, so delivery status is visible per tenant, then sent right after the response (NotificationDelivery).
  */
 class NotificationService
 {
@@ -131,7 +134,7 @@ class NotificationService
         return trim(preg_replace('/\{[a-z_]+\}/', '', $subject)).' – '.$tenant->name;
     }
 
-    /** Staff in-app notification, plus FCM push for users with registered devices (FR-12.1). */
+    /** Staff in-app notification, plus push to their phones and the browsers they turned pop-ups on in (FR-12.1). */
     public function notifyUser(User $user, string $type, string $title, string $message, array $data = []): void
     {
         $this->bestEffort(fn () => $this->sendToUser($user, $type, $title, $message, $data));
@@ -140,7 +143,7 @@ class NotificationService
     private function sendToUser(User $user, string $type, string $title, string $message, array $data): void
     {
         $tenantId = $user->tenant_id;
-        NotificationLog::create([
+        $inApp = NotificationLog::create([
             'tenant_id' => $tenantId,
             'user_id' => $user->id,
             'type' => $type,
@@ -157,16 +160,30 @@ class NotificationService
             return;
         }
         foreach ($user->deviceTokens()->pluck('token') as $token) {
-            $this->queue($tenantId, [
-                'user_id' => $user->id,
-                'type' => $type,
-                'channel' => 'push',
-                'recipient' => $token,
-                'title' => $title,
-                'message' => $message,
-                'data' => $data,
-            ]);
+            $this->push($user, $token, $type, $title, $message, $data);
         }
+        $this->pushToBrowsers($user, $type, $title, $message, $data + ['notification_id' => $inApp->id]);
+    }
+
+    /** Pop-ups in the browsers this person turned them on in. Returns how many. */
+    public function pushToBrowsers(User $user, string $type, string $title, string $message, array $data = []): int
+    {
+        return $user->webPushSubscriptions()->get()
+            ->each(fn (WebPushSubscription $browser) => $this->push($user, $browser->recipient(), $type, $title, $message, $data))
+            ->count();
+    }
+
+    private function push(User $user, string $recipient, string $type, string $title, string $message, array $data): void
+    {
+        $this->queue($user->tenant_id, [
+            'user_id' => $user->id,
+            'type' => $type,
+            'channel' => 'push',
+            'recipient' => $recipient,
+            'title' => $title,
+            'message' => $message,
+            'data' => $data,
+        ]);
     }
 
     /** Notify every active user of the given roles in the current tenant. */
@@ -226,6 +243,13 @@ class NotificationService
     private function queue(?int $tenantId, array $attributes): void
     {
         $log = NotificationLog::create($attributes + ['tenant_id' => $tenantId, 'status' => 'queued']);
-        SendNotification::dispatch($log->id)->afterCommit();
+        if (! config('services.messaging.immediate')) {
+            SendNotification::dispatch($log->id)->afterCommit();
+
+            return;
+        }
+        DB::afterCommit(fn () => app(NotificationDelivery::class)->sendAfterResponse($log->id));
+        // Only does something if the message above did not get through.
+        SendNotification::dispatch($log->id)->afterCommit()->delay(30);
     }
 }

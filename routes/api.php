@@ -6,6 +6,7 @@ use App\Http\Controllers\Api\V1\BooksController;
 use App\Http\Controllers\Api\V1\BrandSpareController;
 use App\Http\Controllers\Api\V1\SpareBulkController;
 use App\Http\Controllers\Api\V1\SpareFileController;
+use App\Http\Controllers\Api\V1\EmployeeController;
 use App\Http\Controllers\Api\V1\EnquiryController;
 use App\Http\Controllers\Api\V1\OfficeDayCloseController;
 use App\Http\Controllers\Api\V1\ExpenseClaimController;
@@ -15,6 +16,7 @@ use App\Http\Controllers\Api\V1\HrController;
 use App\Http\Controllers\Api\V1\AuthController;
 use App\Http\Controllers\Api\V1\CashAdvanceController;
 use App\Http\Controllers\Api\V1\CashCloseController;
+use App\Http\Controllers\Api\V1\WalletController;
 use App\Http\Controllers\Api\V1\CustomerController;
 use App\Http\Controllers\Api\V1\DashboardController;
 use App\Http\Controllers\Api\V1\EstimateController;
@@ -29,6 +31,7 @@ use App\Http\Controllers\Api\V1\NotificationController;
 use App\Http\Controllers\Api\V1\Portal\PortalController;
 use App\Http\Controllers\Api\V1\PublicPaymentController;
 use App\Http\Controllers\Api\V1\ReportController;
+use App\Http\Controllers\Api\V1\SalaryAdvanceController;
 use App\Http\Controllers\Api\V1\SettingsController;
 use App\Http\Controllers\Api\V1\UserController;
 use App\Http\Controllers\Api\V1\VisitController;
@@ -51,6 +54,7 @@ Route::prefix('v1')->group(function () {
         Route::get('portal/company/{slug}', [AuthController::class, 'portalCompany'])->where('slug', '[a-z0-9-]+');
         Route::get('pay/{token}', [PublicPaymentController::class, 'show']);
         Route::get('pay/{token}/pdf', [PublicPaymentController::class, 'pdf']);
+        Route::get('pay/{token}/all/{key}', [PublicPaymentController::class, 'allPdf'])->where('key', '[a-f0-9]{40}');
         Route::post('pay/{token}/order', [PublicPaymentController::class, 'createOrder']);
         Route::post('pay/{token}/confirm', [PublicPaymentController::class, 'confirm']);
         // The estimate PDF behind the link shared with the customer.
@@ -89,13 +93,18 @@ Route::prefix('v1')->group(function () {
             Route::post('logout', [AuthController::class, 'logout']);
             Route::put('profile', [AuthController::class, 'updateProfile']);
             Route::put('password', [AuthController::class, 'changePassword'])->middleware('throttle:login');
-            Route::post('two-factor', [AuthController::class, 'twoFactorSetup']);
+            Route::post('two-factor', [AuthController::class, 'twoFactorSetup'])->middleware('throttle:login');
             Route::post('two-factor/confirm', [AuthController::class, 'twoFactorConfirm'])->middleware('throttle:login');
             Route::delete('two-factor', [AuthController::class, 'twoFactorDisable']);
             // Own limit, outside the shared per-user API budget: technician app builds before
             // 2.1.2 re-register the push token in a loop, which must not lock the user out.
             Route::post('device', [AuthController::class, 'registerDevice'])->withoutMiddleware('throttle:api')->middleware('throttle:device');
             Route::post('device/test', [AuthController::class, 'testPush'])->middleware('throttle:5,1');
+            // Pop-up notifications in the web app.
+            Route::get('web-push', [AuthController::class, 'webPushKey']);
+            Route::post('web-push', [AuthController::class, 'registerBrowser'])->middleware('throttle:20,1');
+            Route::delete('web-push', [AuthController::class, 'unregisterBrowser']);
+            Route::post('web-push/test', [AuthController::class, 'testBrowserPush'])->middleware('throttle:5,1');
             // Own signed-in devices: see them and sign out the others.
             Route::get('sessions', [AuthController::class, 'sessions']);
             Route::delete('sessions/{id}', [AuthController::class, 'revokeSession'])->whereNumber('id');
@@ -131,7 +140,7 @@ Route::prefix('v1')->group(function () {
             Route::get('users/{id}', [UserController::class, 'show'])->whereNumber('id');
             Route::get('punch-logs', [UserController::class, 'punchLogs']);
         });
-        Route::get('users/options', [UserController::class, 'options'])->middleware('can:jobs.view');
+        Route::get('users/options', [UserController::class, 'options'])->middleware('can:users.options');
         Route::middleware('can:users.manage')->group(function () {
             Route::post('users', [UserController::class, 'store']);
             Route::patch('users/{id}', [UserController::class, 'update'])->whereNumber('id');
@@ -140,6 +149,7 @@ Route::prefix('v1')->group(function () {
             // Access control for staff logins (web, Technician app, Manager app).
             Route::get('users/{id}/sessions', [UserController::class, 'sessions'])->whereNumber('id');
             Route::delete('users/{id}/sessions/{session}', [UserController::class, 'revokeSession'])->whereNumber(['id', 'session']);
+            Route::delete('users/{id}/two-factor', [UserController::class, 'resetTwoFactor'])->whereNumber('id');
             Route::post('users/{id}/sign-out', [UserController::class, 'signOutEverywhere'])->whereNumber('id');
             Route::post('users/{id}/password', [UserController::class, 'resetPassword'])->whereNumber('id')->middleware('throttle:20,1');
         });
@@ -184,6 +194,10 @@ Route::prefix('v1')->group(function () {
             Route::get('jobs/{id}/photos.zip', [JobController::class, 'photosZip'])->whereNumber('id')->middleware('throttle:exports');
             Route::post('jobs/{id}/feedback', [JobController::class, 'feedback'])->whereNumber('id')->middleware('throttle:30,1');
             Route::post('jobs/{id}/invoice', [WalkInBillController::class, 'storeForJob'])->whereNumber('id')->middleware(['can:invoices.create_for_job', 'throttle:30,1']);
+            // Made before the visit, for the technician's bill to start from (Settings → Preferences → Jobs).
+            Route::post('jobs/{id}/pre-invoice', [WalkInBillController::class, 'storePrebill'])->whereNumber('id')->middleware(['can:invoices.prebill', 'throttle:30,1']);
+            Route::patch('jobs/{id}/pre-invoice', [WalkInBillController::class, 'updatePrebill'])->whereNumber('id')->middleware(['can:invoices.prebill', 'throttle:30,1']);
+            Route::delete('jobs/{id}/pre-invoice', [WalkInBillController::class, 'cancelPrebill'])->whereNumber('id')->middleware(['can:invoices.prebill', 'throttle:30,1']);
             Route::post('jobs/{id}/notes', [JobController::class, 'addNote'])->whereNumber('id')->middleware('throttle:30,1');
         });
         Route::middleware('can:jobs.approve_cancel')->group(function () {
@@ -223,8 +237,10 @@ Route::prefix('v1')->group(function () {
             Route::post('jobs/{id}/visits/start', [VisitController::class, 'start'])->whereNumber('id');
             Route::patch('jobs/{id}/details', [VisitController::class, 'prepare'])->whereNumber('id');
             Route::post('jobs/{id}/cancel-request', [VisitController::class, 'requestCancel'])->whereNumber('id');
+            Route::post('jobs/{id}/reschedule-visit', [VisitController::class, 'reschedule'])->whereNumber('id')->middleware('throttle:20,1');
             Route::post('jobs/{id}/resume-request', [VisitController::class, 'requestResume'])->whereNumber('id')->middleware('throttle:10,1');
             Route::post('jobs/{id}/customer-location', [JobLocationController::class, 'fromJob'])->whereNumber('id');
+            Route::post('jobs/{id}/alternate-number', [VisitController::class, 'alternateNumber'])->whereNumber('id');
             Route::get('my/parts', [VisitController::class, 'myParts']);
             Route::get('visits/active', [VisitController::class, 'active']);
             Route::get('visits/{id}', [VisitController::class, 'show'])->whereNumber('id');
@@ -237,6 +253,10 @@ Route::prefix('v1')->group(function () {
             Route::delete('visits/{id}/images/{imageId}', [VisitController::class, 'deleteImage'])->whereNumber(['id', 'imageId']);
             Route::post('visits/{id}/spares', [VisitController::class, 'addSpare'])->whereNumber('id');
             Route::delete('visits/{id}/spares/{usageId}', [VisitController::class, 'removeSpare'])->whereNumber(['id', 'usageId']);
+            Route::post('visits/{id}/parts', [VisitController::class, 'addPart'])->whereNumber('id');
+            Route::patch('visits/{id}/parts/{partId}', [VisitController::class, 'updatePart'])->whereNumber(['id', 'partId']);
+            Route::delete('visits/{id}/parts/{partId}', [VisitController::class, 'removePart'])->whereNumber(['id', 'partId']);
+            Route::put('visits/{id}/charges', [VisitController::class, 'saveCharges'])->whereNumber('id');
             Route::post('visits/{id}/bill-preview', [VisitController::class, 'billPreview'])->whereNumber('id')->middleware('throttle:120,1');
             Route::post('visits/{id}/complete', [VisitController::class, 'complete'])->whereNumber('id');
             Route::post('invoices/{id}/collect', [InvoiceController::class, 'collect'])->whereNumber('id');
@@ -341,6 +361,9 @@ Route::prefix('v1')->group(function () {
             Route::get('leaves', [HrController::class, 'myLeaves']);
             Route::post('leaves', [HrController::class, 'applyLeave']);
             Route::post('leaves/{id}/cancel', [HrController::class, 'cancelLeave'])->whereNumber('id');
+            Route::get('salary-advances', [SalaryAdvanceController::class, 'mine']);
+            Route::post('salary-advances', [SalaryAdvanceController::class, 'request'])->middleware('throttle:20,1');
+            Route::post('salary-advances/{id}/cancel', [SalaryAdvanceController::class, 'cancelMine'])->whereNumber('id');
             Route::get('payslips', [HrController::class, 'myPayslips']);
             Route::get('payslips/{id}/pdf', [HrController::class, 'myPayslipPdf'])->whereNumber('id');
             // Field expense claims.
@@ -365,9 +388,33 @@ Route::prefix('v1')->group(function () {
                 Route::get('leave-balances', [HrController::class, 'leaveBalances']);
             });
             Route::middleware('can:payroll.manage')->group(function () {
-                Route::get('employees', [HrController::class, 'employees']);
-                Route::get('employees/{userId}', [HrController::class, 'employee'])->whereNumber('userId');
-                Route::put('employees/{userId}', [HrController::class, 'updateEmployee'])->whereNumber('userId');
+                Route::get('employees', [EmployeeController::class, 'index']);
+                Route::prefix('employees/{userId}')->whereNumber('userId')->group(function () {
+                    Route::get('/', [EmployeeController::class, 'show']);
+                    Route::put('/', [EmployeeController::class, 'update']);
+                    Route::put('salary', [EmployeeController::class, 'salary']);
+                    Route::delete('salary/{revisionId}', [EmployeeController::class, 'dropSalary'])->whereNumber('revisionId');
+                    Route::post('stage', [EmployeeController::class, 'stage']);
+                    Route::post('checklist', [EmployeeController::class, 'tick']);
+                    Route::post('documents', [EmployeeController::class, 'addDocument'])->middleware('throttle:uploads');
+                    Route::get('documents/{documentId}', [EmployeeController::class, 'document'])->whereNumber('documentId');
+                    Route::delete('documents/{documentId}', [EmployeeController::class, 'removeDocument'])->whereNumber('documentId');
+                });
+                Route::get('salary-components', [EmployeeController::class, 'components']);
+                Route::post('salary-components', [EmployeeController::class, 'saveComponent']);
+                Route::patch('salary-components/{id}', [EmployeeController::class, 'saveComponent'])->whereNumber('id');
+                Route::delete('salary-components/{id}', [EmployeeController::class, 'removeComponent'])->whereNumber('id');
+                Route::get('salary-advances', [SalaryAdvanceController::class, 'index']);
+                Route::post('salary-advances', [SalaryAdvanceController::class, 'store']);
+                Route::patch('salary-advances/{id}', [SalaryAdvanceController::class, 'decide'])->whereNumber('id');
+                Route::put('salary-advances/{id}/plan', [SalaryAdvanceController::class, 'replan'])->whereNumber('id');
+                Route::post('salary-advances/{id}/pay', [SalaryAdvanceController::class, 'pay'])->whereNumber('id');
+                Route::delete('salary-advances/{id}/pay', [SalaryAdvanceController::class, 'undoPayment'])->whereNumber('id');
+                Route::post('salary-advances/{id}/repay', [SalaryAdvanceController::class, 'repay'])->whereNumber('id');
+                Route::post('payroll/{id}/recalculate', [HrController::class, 'recalculatePayroll'])->whereNumber('id');
+                Route::post('payroll/{id}/leave-out', [HrController::class, 'leaveOut'])->whereNumber('id');
+                Route::post('payroll/{id}/reopen', [HrController::class, 'reopenPayroll'])->whereNumber('id');
+                Route::delete('payroll/{id}/pay', [HrController::class, 'undoPayroll'])->whereNumber('id');
                 Route::get('payroll', [HrController::class, 'payrollRuns']);
                 Route::post('payroll', [HrController::class, 'generatePayroll']);
                 Route::get('payroll/{id}', [HrController::class, 'payrollRun'])->whereNumber('id');
@@ -423,12 +470,17 @@ Route::prefix('v1')->group(function () {
         Route::get('invoices/{id}/bill-type', [InvoiceController::class, 'billTypeOptions'])->whereNumber('id')->middleware('can:invoices.change_bill_type');
         // Editing bills: only while an admin has switched it on (with their password) under Settings → Preferences.
         Route::put('invoices/{id}', [WalkInBillController::class, 'update'])->whereNumber('id')->middleware(['can:invoices.edit', 'throttle:30,1']);
+        Route::patch('invoices/{id}/date', [WalkInBillController::class, 'updateDate'])->whereNumber('id')->middleware(['can:invoices.edit', 'throttle:30,1']);
+        Route::patch('payments/{id}', [InvoiceController::class, 'correctPayment'])->whereNumber('id')->middleware(['can:payments.edit', 'throttle:30,1']);
         Route::get('invoice-edit', [InvoiceController::class, 'editing'])->middleware('can:settings.manage');
         Route::put('invoice-edit', [InvoiceController::class, 'setEditing'])->middleware(['can:settings.manage', 'throttle:login']);
         Route::middleware('can:invoices.view')->group(function () {
             Route::get('invoices', [InvoiceController::class, 'index']);
             Route::get('invoices/{id}', [InvoiceController::class, 'show'])->whereNumber('id');
             Route::get('invoices/{id}/pdf', [InvoiceController::class, 'pdf'])->whereNumber('id');
+            Route::get('invoices/{id}/share', [InvoiceController::class, 'share'])->whereNumber('id');
+            Route::get('jobs/{id}/invoices/pdf', [InvoiceController::class, 'jobPdf'])->whereNumber('id');
+            Route::get('jobs/{id}/invoices/share', [InvoiceController::class, 'jobShare'])->whereNumber('id');
         });
         Route::middleware('can:payments.record')->group(function () {
             Route::post('invoices/{id}/pay', [InvoiceController::class, 'recordPayment'])->whereNumber('id');
@@ -443,6 +495,7 @@ Route::prefix('v1')->group(function () {
                 Route::get('cash-close', [CashCloseController::class, 'index']);
                 Route::get('cash-close/{id}', [CashCloseController::class, 'show'])->whereNumber('id');
                 Route::get('ledger', [CashCloseController::class, 'ledger']);
+                Route::get('wallet', [WalletController::class, 'show']);
             });
             Route::post('cash-close', [CashCloseController::class, 'submit'])->middleware('can:cash.submit');
             Route::middleware('can:cash.verify')->group(function () {
@@ -455,6 +508,9 @@ Route::prefix('v1')->group(function () {
             Route::middleware('can:expenses.manage')->group(function () {
                 Route::post('advances', [CashAdvanceController::class, 'store']);
                 Route::delete('advances/{id}', [CashAdvanceController::class, 'destroy'])->whereNumber('id');
+                // The office wallet: money only for expenses, apart from the cash close.
+                Route::post('wallet', [WalletController::class, 'store']);
+                Route::delete('wallet/{id}', [WalletController::class, 'destroy'])->whereNumber('id');
             });
         });
 
@@ -509,6 +565,7 @@ Route::prefix('v1')->group(function () {
             Route::get('complaint-types', [PortalController::class, 'complaintTypes']);
             Route::get('invoices', [PortalController::class, 'invoices']);
             Route::get('invoices/{id}/pdf', [PortalController::class, 'invoicePdf'])->whereNumber('id');
+            Route::get('jobs/{id}/invoices/pdf', [PortalController::class, 'jobInvoicesPdf'])->whereNumber('id');
             Route::post('invoices/{id}/pay', [PortalController::class, 'payInvoice'])->whereNumber('id');
             Route::post('invoices/{id}/confirm', [PortalController::class, 'confirmPayment'])->whereNumber('id');
             Route::post('jobs/{id}/review', [PortalController::class, 'review'])->whereNumber('id');

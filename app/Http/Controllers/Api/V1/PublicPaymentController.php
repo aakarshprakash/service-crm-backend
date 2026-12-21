@@ -51,6 +51,20 @@ class PublicPaymentController extends Controller
             fn () => $this->invoices->pdf($invoice)->download($invoice->invoice_number.'.pdf'));
     }
 
+    /** All the bills of the job, from the link in the WhatsApp message. */
+    public function allPdf(string $token, string $key): Response
+    {
+        [$invoice] = $this->resolve($token);
+        abort_unless($invoice->job_id && hash_equals(InvoiceService::combinedKey($invoice), $key), 404);
+
+        return app(TenantContext::class)->runAs($invoice->tenant_id, function () use ($invoice) {
+            $invoices = InvoiceService::issued(Invoice::where('job_id', $invoice->job_id)->where('customer_id', $invoice->customer_id)->get());
+            abort_if($invoices->isEmpty(), 404);
+
+            return $this->invoices->combinedPdf($invoices)->download(InvoiceService::combinedFilename($invoice));
+        });
+    }
+
     public function createOrder(string $token): JsonResponse
     {
         [$invoice] = $this->resolve($token);

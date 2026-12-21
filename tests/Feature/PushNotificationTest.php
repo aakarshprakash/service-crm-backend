@@ -117,7 +117,8 @@ class PushNotificationTest extends TestCase
             'fcm.googleapis.com/*' => Http::sequence()
                 ->push(['name' => 'projects/servon-test/messages/1'])
                 ->push(['name' => 'projects/servon-test/messages/2'])
-                ->push(['error' => ['code' => 404, 'message' => 'Requested entity was not found.', 'details' => [['errorCode' => 'UNREGISTERED']]]], 404),
+                ->push(['error' => ['code' => 404, 'message' => 'Requested entity was not found.', 'details' => [['errorCode' => 'UNREGISTERED']]]], 404)
+                ->push(['error' => ['code' => 403, 'message' => 'SenderId mismatch', 'details' => [['errorCode' => 'SENDER_ID_MISMATCH']]]], 403),
         ]);
         $fcm = new FcmProvider(['credentials' => $path]);
 
@@ -134,6 +135,11 @@ class PushNotificationTest extends TestCase
         $dead = $fcm->send('tok', 'x');
         $this->assertFalse($dead['ok']);
         $this->assertTrue($dead['invalid_token']);
+
+        // The wrong project's key: no point retrying, but the phone itself is fine.
+        $wrongKey = $fcm->send('tok', 'x');
+        $this->assertTrue($wrongKey['permanent']);
+        $this->assertFalse($wrongKey['invalid_token']);
         @unlink($path);
     }
 }

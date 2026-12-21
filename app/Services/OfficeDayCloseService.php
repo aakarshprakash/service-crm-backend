@@ -12,6 +12,7 @@ use App\Models\Income;
 use App\Models\OfficeDayClose;
 use App\Models\Payment;
 use App\Models\User;
+use App\Models\WalletEntry;
 use App\Support\Audit;
 use App\Support\TenantContext;
 use Carbon\CarbonImmutable;
@@ -36,7 +37,7 @@ use Illuminate\Validation\ValidationException;
  */
 class OfficeDayCloseService
 {
-    public function __construct(private BooksService $books, private CashCloseService $cash) {}
+    public function __construct(private BooksService $books, private CashCloseService $cash, private WalletService $wallet) {}
 
     private function tz(): string
     {
@@ -130,14 +131,18 @@ class OfficeDayCloseService
         // Advances handed to technicians out of the drawer (advances from the bank never touch it).
         $advances = (int) CashAdvance::query()->where('method', 'cash')->whereBetween('given_on', [$from, $to])->sum('amount');
 
+        // Office wallets: cash put in leaves the drawer like an advance, cash given back comes in like a hand-over.
+        $wallet = WalletEntry::query()->where('method', 'cash')->whereBetween('entry_date', [$from, $to])
+            ->selectRaw('type, SUM(amount) as total')->groupBy('type')->pluck('total', 'type');
+
         return [
             'counter_receipts' => $counter,
             'other_income' => $income,
-            'from_technicians' => $handed,
+            'from_technicians' => $handed + (int) ($wallet['return'] ?? 0),
             'from_bank' => (int) $transfers->where('direction', 'bank_to_cash')->sum('amount'),
             'cash_expenses' => $expenses,
             'to_bank' => (int) $transfers->where('direction', 'cash_to_bank')->sum('amount'),
-            'advances' => $advances,
+            'advances' => $advances + (int) ($wallet['topup'] ?? 0),
         ];
     }
 
@@ -181,9 +186,10 @@ class OfficeDayCloseService
 
     /**
      * Where the company's cash is right now: what the office drawer should hold (or was counted at, if today
-     * is closed) and what each technician still has to hand over. Together they are the cash book's balance.
+     * is closed), what each technician still has to hand over, and what is in their office wallets. Together they
+     * are the cash book's balance.
      *
-     * @return array{date: string, office: ?int, office_counted: bool, counted_on: ?string, needs_opening: bool, technicians: list<array{id: int, name: string, amount: int}>, with_technicians: int}
+     * @return array{date: string, office: ?int, office_counted: bool, counted_on: ?string, needs_opening: bool, technicians: list<array{id: int, name: string, amount: int}>, with_technicians: int, wallets: list<array{id: int, name: string, amount: int}>, in_wallets: int}
      */
     public function position(): array
     {
@@ -192,6 +198,11 @@ class OfficeDayCloseService
         $staff = User::inTenant()->technicians()->where('status', '!=', 'invited')->orderBy('name')->get(['id', 'name']);
         $holding = $this->cash->cashInHandFor($staff->pluck('id'));
         $technicians = $staff->map(fn (User $t) => ['id' => $t->id, 'name' => $t->name, 'amount' => $holding[$t->id] ?? 0])
+            ->filter(fn (array $row) => $row['amount'] !== 0)->values()->all();
+
+        $wallet = $this->wallet->balances();
+        $wallets = User::inTenant()->whereIn('id', array_keys($wallet))->orderBy('name')->get(['id', 'name'])
+            ->map(fn (User $t) => ['id' => $t->id, 'name' => $t->name, 'amount' => $wallet[$t->id]['balance']])
             ->filter(fn (array $row) => $row['amount'] !== 0)->values()->all();
 
         return [
@@ -203,6 +214,8 @@ class OfficeDayCloseService
             'needs_opening' => (bool) $preview['needs_opening'],
             'technicians' => $technicians,
             'with_technicians' => array_sum(array_column($technicians, 'amount')),
+            'wallets' => $wallets,
+            'in_wallets' => array_sum(array_column($wallets, 'amount')),
         ];
     }
 

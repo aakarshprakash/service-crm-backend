@@ -27,6 +27,11 @@ class Income extends Model
         ];
     }
 
+    public function salaryLock(): ?string
+    {
+        return SalaryAdvanceRecovery::where('income_id', $this->id)->exists() ? 'This is a salary advance paid back by an employee, so it can’t be changed or deleted.' : null;
+    }
+
     public function category(): BelongsTo
     {
         return $this->belongsTo(IncomeCategory::class, 'income_category_id');

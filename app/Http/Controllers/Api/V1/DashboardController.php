@@ -15,6 +15,7 @@ use App\Services\ApprovalQueue;
 use App\Services\AttendanceService;
 use App\Services\CashCloseService;
 use App\Services\Reports\LocationAnalysis;
+use App\Services\WalletService;
 use App\Support\TenantContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -91,8 +92,18 @@ class DashboardController extends Controller
             ])
             ->orderBy('scheduled_at')->limit(20)->get()
             ->each(fn (ServiceJob $j) => $j->customerProduct?->setAttribute('under_warranty', $j->customerProduct->isUnderWarranty()));
+        // The same jobs as today's list (also past its 20), by what is left to do, plus what was finished today.
+        $due = ServiceJob::where('assigned_technician_id', $user->id)->whereIn('status', ['open', 'pending', 'in_progress'])
+            ->where('scheduled_at', '<=', now($tz)->endOfDay()->utc())
+            ->selectRaw('status, COUNT(*) as total')->groupBy('status')->pluck('total', 'status');
 
         return $this->ok([
+            'activity' => [
+                'completed' => ServiceJob::where('assigned_technician_id', $user->id)->where('status', 'completed')
+                    ->whereBetween('completed_at', [now($tz)->startOfDay()->utc(), now($tz)->endOfDay()->utc()])->count(),
+                'left' => (int) ($due['open'] ?? 0) + (int) ($due['in_progress'] ?? 0),
+                'pending' => (int) ($due['pending'] ?? 0),
+            ],
             'counts' => [
                 'open' => (int) ($counts['open'] ?? 0),
                 'in_progress' => (int) ($counts['in_progress'] ?? 0),
@@ -106,6 +117,8 @@ class DashboardController extends Controller
             'punched_at' => $user->punched_at,
             'attendance' => app(AttendanceService::class)->rules($user),
             'cash_in_hand' => $cash->cashInHand($user),
+            // Money only for expenses, apart from the cash above. Null: they never had a wallet.
+            'wallet' => app(WalletService::class)->balance($user->id),
             'active_visit' => JobVisit::where('technician_id', $user->id)->where('status', 'in_progress')->with('job:id,crm_call_id')->first(),
             'collected_today' => (int) Payment::where('collected_by', $user->id)->where('status', 'success')
                 ->where('paid_at', '>=', now($tz)->startOfDay()->utc())->sum('amount'),

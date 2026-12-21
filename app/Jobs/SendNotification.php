@@ -2,13 +2,12 @@
 
 namespace App\Jobs;
 
-use App\Models\DeviceToken;
 use App\Models\NotificationLog;
-use App\Services\Messaging\MessagingManager;
+use App\Services\Messaging\NotificationDelivery;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
-use Throwable;
 
+/** Safety net and retry for a message that was not sent right away (see NotificationDelivery). */
 class SendNotification implements ShouldQueue
 {
     use Queueable;
@@ -22,41 +21,16 @@ class SendNotification implements ShouldQueue
         $this->onQueue('notifications');
     }
 
-    public function handle(MessagingManager $messaging): void
+    public function handle(NotificationDelivery $delivery): void
     {
-        $log = NotificationLog::find($this->logId);
-        if (! $log || $log->status === 'sent') {
-            return;
-        }
-
-        try {
-            $result = $messaging->channel($log->channel)->send((string) $log->recipient, $log->message, [
-                'title' => $log->title,
-                'data' => $log->data ?? [],
-                'tenant_id' => $log->tenant_id, // email: send from the company's own mail account
-                // Which phone app the push token belongs to (each may use its own Firebase project).
-                'app' => $log->channel === 'push' ? DeviceToken::where('token', $log->recipient)->value('app') : null,
-            ]);
-        } catch (Throwable $e) {
-            $result = ['ok' => false, 'error' => $e->getMessage()];
-        }
-
-        if ($result['ok']) {
-            $log->update(['status' => 'sent', 'sent_at' => now(), 'error' => null]);
-
-            return;
-        }
-
-        $log->update(['status' => 'failed', 'error' => mb_substr((string) $result['error'], 0, 500)]);
-
-        // Drop dead FCM tokens instead of retrying forever.
-        if ($log->channel === 'push' && (($result['invalid_token'] ?? false) || str_contains((string) $result['error'], 'not found'))) {
-            DeviceToken::where('token', $log->recipient)->delete();
-
+        if ($delivery->deliver($this->logId)) {
             return;
         }
         if ($this->attempts() < $this->tries) {
             $this->release($this->backoff[$this->attempts() - 1] ?? 120);
+
+            return;
         }
+        NotificationLog::whereKey($this->logId)->where('status', 'queued')->update(['status' => 'failed']);
     }
 }

@@ -102,11 +102,11 @@ class JobCancelApprovalTest extends TestCase
         $this->postJson("/api/v1/jobs/{$this->job->id}/visits/start", ['service_type' => 'tele_call'])->assertCreated();
     }
 
-    public function test_only_admins_coordinators_and_head_engineers_decide(): void
+    public function test_only_admins_coordinators_head_engineers_and_service_trackers_decide(): void
     {
         $this->requestCancel();
 
-        foreach ([Role::Technician, Role::ServiceTracker, Role::Accountant, Role::StoreKeeper] as $role) {
+        foreach ([Role::Technician, Role::Accountant, Role::StoreKeeper, Role::HrExecutive] as $role) {
             $this->forgetGuards();
             $this->actingAsUser($this->makeUser($this->tenant, $role));
             $this->postJson("/api/v1/jobs/{$this->job->id}/cancel/approve", ['reason' => 'x'])->assertForbidden();
@@ -126,11 +126,11 @@ class JobCancelApprovalTest extends TestCase
         $visit = $this->postJson("/api/v1/jobs/{$this->job->id}/visits/start", ['service_type' => 'tele_call'])->assertCreated()->json('data.id');
         $this->postJson("/api/v1/visits/{$visit}/complete", ['status' => 'cancelled', 'service_summary' => 'Customer not reachable'])->assertOk();
         $told = NotificationLog::withoutGlobalScopes()->where('type', 'job_cancel_requested')->pluck('user_id');
-        $this->assertTrue($told->contains($coordinator->id) && $told->contains($engineer->id) && $told->contains($this->admin->id));
-        $this->assertFalse($told->contains($tracker->id));
+        $this->assertTrue($told->contains($coordinator->id) && $told->contains($engineer->id) && $told->contains($this->admin->id) && $told->contains($tracker->id));
 
         $this->forgetGuards();
-        $this->actingAsUser($engineer);
+        $this->actingAsUser($tracker);
+        $this->getJson('/api/v1/approvals')->assertOk()->assertJsonPath('data.kinds.cancel.count', 1);
         $this->postJson("/api/v1/jobs/{$this->job->id}/cancel/approve", ['reason' => 'Customer not reachable'])->assertOk()->assertJsonPath('data.status', 'cancelled');
     }
 

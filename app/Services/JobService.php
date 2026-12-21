@@ -5,12 +5,14 @@ namespace App\Services;
 use App\Enums\JobStatus;
 use App\Enums\Role;
 use App\Models\JobPart;
+use App\Models\JobVisit;
 use App\Models\JobStatusHistory;
 use App\Models\ServiceJob;
 use App\Models\Tenant;
 use App\Models\User;
 use App\Support\DocumentNumber;
 use App\Support\TenantContext;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -154,6 +156,40 @@ class JobService
             $this->notifications->notifyUser($tech, 'job_rescheduled', 'Job rescheduled',
                 "Job {$job->crm_call_id} rescheduled to ".$job->scheduled_at->timezone($tech->tenant->timezone)->format('d M, h:i A'), ['job_id' => $job->id]);
         }
+
+        return $job;
+    }
+
+    /**
+     * The technician agreed a new time with the customer. The job stays theirs. A visit that was running closes as
+     * "rescheduled" with nothing billed (its photos move to the next visit), and the job waits again as it did before
+     * the visit started, without needing the office's go-ahead: no work was done.
+     */
+    public function rescheduleByTechnician(ServiceJob $job, ?JobVisit $visit, Carbon $when, string $reason, User $tech): ServiceJob
+    {
+        $job->scheduled_at = $when;
+        if ($visit) {
+            $visit->charges()->delete();
+            $visit->update(['status' => 'rescheduled', 'end_time' => now(), 'duration_seconds' => (int) $visit->start_time->diffInSeconds(now()),
+                'labour_charge' => 0, 'spare_charge' => 0, 'total_charge' => 0, 'amount_collected' => 0, 'payment_method' => null]);
+            // Back to Open if no real visit happened yet, otherwise Pending. A part brought along is still with the
+            // technician, so a job that was waiting for one now just waits.
+            $visited = JobVisit::where('job_id', $job->id)->whereKeyNot($visit->id)->where('status', '!=', 'rescheduled')->exists();
+            $job->status = $visited ? JobStatus::Pending : JobStatus::Open;
+            if ($job->status === JobStatus::Pending) {
+                $job->forceFill(['resume_approved_at' => now(), 'resume_approved_by' => null, 'resume_requested_at' => null, 'resume_request_note' => null]);
+            }
+        }
+        $job->save();
+        $tz = Tenant::cached($job->tenant_id)->timezone ?? 'Asia/Kolkata';
+        $at = $job->scheduled_at->timezone($tz)->format('d M, h:i A');
+        $this->history($job, $job->status, $tech->id, "Visit rescheduled to {$at}: {$reason}");
+
+        $job->loadMissing('customer:id,name');
+        User::inTenant($job->tenant_id)->whereIn('role', config('permissions')['jobs.approve_cancel'])->where('status', 'active')->get()->each(
+            fn (User $u) => $this->notifications->notifyUser($u, 'job_rescheduled_by_technician', 'Visit rescheduled',
+                "{$tech->name} moved job {$job->crm_call_id}".($job->customer ? " ({$job->customer->name})" : '')." to {$at}: {$reason}", ['job_id' => $job->id])
+        );
 
         return $job;
     }
@@ -393,6 +429,9 @@ class JobService
                 'resume_requested_at' => null,
                 'resume_request_note' => null,
             ])->save();
+            if ($to === JobStatus::Cancelled) {
+                app(VisitBillService::class)->voidPrebill($job);
+            }
             $this->history($job, $to, $by->id, 'Status changed by the office from '.str_replace('_', ' ', $from->value).": $reason");
             if ($to === JobStatus::Pending) {
                 $this->grantResume($job, $by);
@@ -445,6 +484,7 @@ class JobService
         }
         if ($to === JobStatus::Cancelled) {
             $job->cancelled_at = now();
+            app(VisitBillService::class)->voidPrebill($job);
         }
         $job->save();
         $this->history($job, $to, $userId, $remarks);

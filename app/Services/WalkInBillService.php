@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Enums\JobStatus;
 use App\Models\Branch;
 use App\Models\Customer;
 use App\Models\InventoryItem;
@@ -12,6 +13,7 @@ use App\Models\Tenant;
 use App\Models\User;
 use App\Support\Audit;
 use App\Support\DocumentNumber;
+use App\Support\LocalDay;
 use App\Support\Money;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
@@ -30,27 +32,67 @@ class WalkInBillService
     /**
      * @param  array{customer_id?: int|null, customer?: array{name: string, phone: string, address?: string|null, city?: string|null, pincode?: string|null, state?: string|null, gstin?: string|null}|null, branch_id?: int|null,
      *               items: list<array{type: string, item_id?: int|null, description?: string|null, quantity: float, unit_price?: int|null}>,
-     *               discount?: int|null, notes?: string|null, payment_method?: string|null, amount_paid?: int|null, reference_no?: string|null}  $data
+     *               discount?: int|null, notes?: string|null, invoice_date?: string|null, paid_on?: string|null, payment_method?: string|null, amount_paid?: int|null, reference_no?: string|null}  $data
      */
     /**
-     * The office bills a job the technician closed without charges, with the same items and settings as a
-     * counter bill. The bill is for the job's customer and stays linked to the job.
+     * The office bills a job, with the same items and settings as a counter bill. The bill is for the job's customer
+     * and stays linked to the job, next to any bills the job already has.
      */
     public function createForJob(ServiceJob $job, array $data, User $by): Invoice
     {
         return DB::transaction(function () use ($job, $data, $by) {
-            // Locks the job so two clicks can't make two bills.
+            // Waits for a visit of this job that is closing right now. Any job status, cancelled too: the client bills
+            // e.g. a site inspection on a job that went no further.
             $job = ServiceJob::whereKey($job->id)->lockForUpdate()->firstOrFail();
-            // Any job status, cancelled too: the client bills e.g. a site inspection on a job that went no further.
-            if ($existing = Invoice::where('job_id', $job->id)->first()) {
-                throw ValidationException::withMessages(['items' => "This job already has invoice {$existing->invoice_number}."]);
-            }
 
             // The technician made the bill and took the money but forgot to record it: it goes in under their name,
             // and what they collected is cash they hold, counted in their next cash close.
             $technician = ! empty($data['for_technician']) ? $this->technicianOf($job) : null;
 
             return $this->create(['customer_id' => $job->customer_id, 'branch_id' => $data['branch_id'] ?? $job->branch_id] + $data, $by, $job, $technician);
+        });
+    }
+
+    /**
+     * An unpaid invoice made before the visit (Settings → Preferences → Jobs). The technician's bill starts with its
+     * lines, and closing the visit turns it into the visit's bill. One at a time, and only while a visit can follow.
+     */
+    public function createPrebill(ServiceJob $job, array $data, User $by): Invoice
+    {
+        if (! Tenant::cached($job->tenant_id)->setting('jobs.pre_invoice')) {
+            throw ValidationException::withMessages(['invoice' => 'Invoices before the visit are switched off. An admin can switch them on under Settings → Preferences.']);
+        }
+
+        return DB::transaction(function () use ($job, $data, $by) {
+            $job = ServiceJob::whereKey($job->id)->lockForUpdate()->firstOrFail();
+            if ($job->status->isFinal() || in_array($job->status, [JobStatus::InProgress, JobStatus::CancelRequested], true)) {
+                throw ValidationException::withMessages(['invoice' => $job->status === JobStatus::InProgress
+                    ? 'The technician is already on this visit. Their bill is made when they close it.'
+                    : 'This job is '.str_replace('_', ' ', $job->status->value).', so there is no visit to prepare an invoice for.']);
+            }
+            if ($existing = $this->invoices->prebill($job)) {
+                throw ValidationException::withMessages(['invoice' => "{$existing->invoice_number} is already waiting for the next visit."]);
+            }
+
+            return $this->create(['customer_id' => $job->customer_id, 'branch_id' => $data['branch_id'] ?? $job->branch_id, 'prebill' => true]
+                + array_intersect_key($data, array_flip(['items', 'discount', 'notes', 'is_gst', 'prices_include_gst'])), $by, $job);
+        });
+    }
+
+    /** Change the lines of an invoice made before the visit, while it waits. Nothing has been used or given out yet. */
+    public function updatePrebill(ServiceJob $job, array $data, User $by): Invoice
+    {
+        return DB::transaction(function () use ($job, $data, $by) {
+            $invoice = $this->invoices->prebill($job, true);
+            if (! $invoice) {
+                throw ValidationException::withMessages(['invoice' => 'There is no invoice waiting for the visit.']);
+            }
+            if ($job->fresh()->status === JobStatus::InProgress) {
+                throw ValidationException::withMessages(['invoice' => 'The technician is already on this visit, with these lines. They can change them in the app.']);
+            }
+            $tz = Tenant::cached($invoice->tenant_id)->timezone;
+
+            return $this->update($invoice, ['invoice_date' => ($invoice->generated_at ?? now())->copy()->timezone($tz)->toDateString()] + $data, $by);
         });
     }
 
@@ -86,9 +128,15 @@ class WalkInBillService
             $pricesIncludeGst = $data['prices_include_gst']
                 ?? ($job ? $this->invoices->jobPricesIncludeGst($tenant) : $tenant->setting('gst.walkin_prices', 'include_gst') !== 'before_gst');
 
+            // The day on the bill; not given, a job's bill is dated the day its visit was closed.
+            $billedAt = CarbonImmutable::instance(! empty($data['invoice_date'])
+                ? LocalDay::at($data['invoice_date'], now(), $tenant->timezone)
+                : ($job ? $this->invoices->visitClosedAt($job) : null) ?? now());
+
             $invoice = Invoice::create([
                 'job_id' => $job?->id,
                 'source' => $job ? 'job' : 'walk_in',
+                'is_prebill' => $job && ! empty($data['prebill']),
                 'customer_id' => $customer->id,
                 'branch_id' => $branchId,
                 'invoice_number' => DocumentNumber::invoice($tenant, (bool) $isGst),
@@ -102,7 +150,7 @@ class WalkInBillService
                 'notes' => $data['notes'] ?? null,
                 'created_by' => $technician?->id ?? $by->id,
                 'pay_token' => Str::random(48),
-                'generated_at' => now(),
+                'generated_at' => $billedAt,
             ]);
 
             $this->saveLines($invoice, $lines, $branchId, $by);
@@ -113,14 +161,17 @@ class WalkInBillService
             $method = $data['payment_method'] ?? null;
             $paid = (int) ($data['amount_paid'] ?? 0);
             if ($method && $method !== 'credit' && $paid > 0) {
-                // Money taken at the office counter after today's office close would miss the count.
-                // Money the technician took is with them: it reaches the office through their cash close.
-                if (! $by->isTechnician() && ! $technician) {
-                    app(OfficeDayCloseService::class)->assertOpen(null, 'amount_paid');
-                }
+                // Not given: money the technician took, or paid at the counter, is from the day of the bill. Money the
+                // office takes for a job is from today.
+                $paidAt = ! empty($data['paid_on'])
+                    ? $this->payments->receivedAt($data['paid_on'], $tenant->timezone, 'paid_on')
+                    : ($job && ! $technician ? CarbonImmutable::now() : $billedAt);
+                // Money on a day already counted would miss the count.
+                $this->payments->assertDayOpen($technician ?? $by, $paidAt, $tenant->timezone, empty($data['paid_on']) ? 'amount_paid' : 'paid_on');
                 $this->payments->recordOffline($invoice, $paid, $method, [
                     'reference_no' => $data['reference_no'] ?? null,
                     'collected_by' => $technician?->id ?? $by->id,
+                    'paid_at' => $paidAt,
                     'remarks' => $technician ? 'Collected by the technician (recorded by the office)' : ($job ? 'Collected at office' : 'Walk-in counter'),
                 ]);
             }
@@ -154,8 +205,6 @@ class WalkInBillService
             $this->saveLines($invoice, $lines, $branchId, $by);
 
             // The day changes; the time of day stays (never later than now).
-            $was = ($invoice->generated_at ?? $invoice->created_at ?? now())->timezone($tenant->timezone);
-            $at = CarbonImmutable::parse($data['invoice_date'].' '.$was->format('H:i:s'), $tenant->timezone);
             $invoice->fill([
                 'branch_id' => $branchId,
                 'total_service_charge' => $service,
@@ -163,7 +212,7 @@ class WalkInBillService
                 'discount_amount' => $discount,
                 'total_amount' => $service + $parts - $discount,
                 'notes' => $data['notes'] ?? null,
-                'generated_at' => ($at->isFuture() ? CarbonImmutable::now() : $at)->utc(),
+                'generated_at' => LocalDay::at($data['invoice_date'], $invoice->generated_at ?? $invoice->created_at ?? now(), $tenant->timezone),
             ])->save();
             $this->invoices->applyGst($invoice);
             $invoice->refreshPaymentTotals();
@@ -235,7 +284,8 @@ class WalkInBillService
                 'invoice_id' => $invoice->id, 'type' => $l['type'], 'item_id' => $l['item']?->id,
                 'description' => mb_substr($l['description'], 0, 200), 'hsn_code' => $l['hsn_code'], 'quantity' => $l['qty'], 'unit_price' => $l['price'], 'gst_rate' => $l['gst_rate'], 'total' => $l['total'],
             ]);
-            if ($l['item'] && $l['item']->type !== 'common') {
+            // A bill made before the visit takes nothing out yet: the visit does, when the part is used.
+            if ($l['item'] && $l['item']->type !== 'common' && ! $invoice->is_prebill) {
                 // Common items aren't stock-tracked, so there's nothing to take out.
                 $this->inventory->sellForInvoice($invoice->id, $l['item'], $branchId, $l['qty'], $by->id);
             }

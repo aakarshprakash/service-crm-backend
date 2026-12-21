@@ -11,6 +11,7 @@ use App\Models\LeaveRequest;
 use App\Models\PayrollRun;
 use App\Models\Payslip;
 use App\Models\PunchLog;
+use App\Models\SalaryAdvance;
 use App\Models\User;
 use App\Services\AttendanceService;
 use App\Services\LeaveService;
@@ -298,65 +299,6 @@ class HrController extends Controller
         return $this->ok(['year' => $year, 'rows' => $rows]);
     }
 
-    // ---- Employees -------------------------------------------------------------
-
-    public function employees(Request $request): JsonResponse
-    {
-        $users = User::inTenant()->where('role', '!=', Role::Customer->value)->where('status', '!=', 'invited')
-            ->with(['branch:id,name', 'employeeProfile'])
-            ->when($request->filled('search'), fn ($q) => $q->where('name', 'like', $this->like($request->string('search'))))
-            ->when($request->filled('role'), fn ($q) => $q->where('role', $request->string('role')))
-            ->orderBy('name')->paginate($this->perPage($request, 50));
-
-        return $this->paginated($users, fn (User $u) => [
-            'id' => $u->id, 'name' => $u->name, 'email' => $u->email, 'phone' => $u->phone, 'role' => $u->role->value,
-            'status' => $u->status, 'branch' => $u->branch?->name, 'profile' => $u->employeeProfile,
-        ], ['monthly_payroll' => (int) EmployeeProfile::whereNull('date_of_leaving')->sum('monthly_salary')]);
-    }
-
-    public function employee(int $userId): JsonResponse
-    {
-        $user = User::inTenant()->where('role', '!=', Role::Customer->value)->with(['branch:id,name', 'employeeProfile'])->findOrFail($userId);
-
-        return $this->ok([
-            'user' => ['id' => $user->id, 'name' => $user->name, 'email' => $user->email, 'phone' => $user->phone, 'role' => $user->role->value, 'branch' => $user->branch?->name],
-            'profile' => $user->employeeProfile,
-            'balances' => $this->leaves->balances($user, (int) CarbonImmutable::now($this->tenant()->timezone)->year),
-        ]);
-    }
-
-    public function updateEmployee(Request $request, int $userId): JsonResponse
-    {
-        $user = User::inTenant()->where('role', '!=', Role::Customer->value)->findOrFail($userId);
-        $data = $request->validate([
-            'employee_code' => ['nullable', 'string', 'max:30'],
-            'designation' => ['nullable', 'string', 'max:100'],
-            'department' => ['nullable', 'string', 'max:100'],
-            'date_of_joining' => ['nullable', 'date'],
-            'date_of_leaving' => ['nullable', 'date', 'after_or_equal:date_of_joining'],
-            'monthly_salary' => ['required', 'integer', 'min:0', 'max:100000000'],
-            'components' => ['nullable', 'array', 'max:20'],
-            'components.*.name' => ['required', 'string', 'max:60'],
-            'components.*.type' => ['required', Rule::in(['earning', 'deduction'])],
-            'components.*.amount' => ['required', 'integer', 'min:0', 'max:100000000'],
-            'weekly_offs' => ['nullable', 'array', 'max:6'],
-            'weekly_offs.*' => ['integer', 'between:1,7'],
-            'shift_id' => ['nullable', 'integer', Rule::exists('shifts', 'id')->where('tenant_id', app(TenantContext::class)->id())],
-            'bank_name' => ['nullable', 'string', 'max:100'],
-            'bank_account' => ['nullable', 'string', 'max:40'],
-            'ifsc' => ['nullable', 'string', 'max:20'],
-            'pan' => ['nullable', 'string', 'max:20'],
-            'uan' => ['nullable', 'string', 'max:30'],
-        ]);
-        $earnings = collect($data['components'] ?? [])->where('type', 'earning')->sum('amount');
-        if ($earnings > $data['monthly_salary']) {
-            throw ValidationException::withMessages(['components' => 'Earning components add up to more than the monthly gross salary.']);
-        }
-        $profile = EmployeeProfile::updateOrCreate(['user_id' => $user->id], $data + ['weekly_offs' => $data['weekly_offs'] ?? [7]]);
-
-        return $this->ok($profile, 'Employee details saved.');
-    }
-
     // ---- Payroll -----------------------------------------------------------------
 
     public function payrollRuns(Request $request): JsonResponse
@@ -374,26 +316,68 @@ class HrController extends Controller
 
     public function payrollRun(int $id): JsonResponse
     {
-        $run = PayrollRun::with(['creator:id,name', 'payslips' => fn ($q) => $q->with('user:id,name,role,branch_id', 'user.branch:id,name')->orderBy('id')])->findOrFail($id);
+        return $this->ok($this->runDetail($id));
+    }
 
-        return $this->ok($run);
+    private function runDetail(int $id): array
+    {
+        $run = PayrollRun::with(['creator:id,name', 'payslips' => fn ($q) => $q->with('user:id,name,role,branch_id', 'user.branch:id,name', 'recoveries.advance')->orderBy('id')])->findOrFail($id);
+        $people = $run->payslips->pluck('user_id');
+        $profiles = EmployeeProfile::whereIn('user_id', $people)->get(['user_id', 'employee_code', 'designation', 'bank_account', 'ifsc', 'date_of_leaving'])->keyBy('user_id');
+        $owed = SalaryAdvance::whereIn('user_id', $people)->owed()->get()->groupBy('user_id')->map->sum('outstanding');
+
+        return [
+            'payslips' => $run->payslips->map(fn (Payslip $s) => [
+                'adjustments' => $s->adjustmentLines(), 'advance_outstanding' => (int) ($owed[$s->user_id] ?? 0),
+                'employee_code' => $profiles[$s->user_id]?->employee_code ?? null, 'designation' => $profiles[$s->user_id]?->designation ?? null,
+                'no_bank' => empty($profiles[$s->user_id]?->bank_account), 'last_salary' => ($profiles[$s->user_id]?->date_of_leaving?->format('Y-m')) === $run->month,
+            ] + $s->toArray())->values(),
+            'missing' => $run->status === 'draft' ? $this->payroll->missing($run) : [],
+        ] + $run->toArray();
     }
 
     public function adjustPayslip(Request $request, int $id, int $slipId): JsonResponse
     {
         $data = $request->validate([
+            'adjustments' => ['sometimes', 'array', 'max:20'],
+            'adjustments.*.name' => ['required', 'string', 'max:60'],
+            'adjustments.*.type' => ['required', Rule::in(['earning', 'deduction'])],
+            'adjustments.*.amount' => ['required', 'integer', 'min:1', 'max:100000000'],
             'bonus' => ['sometimes', 'integer', 'min:0', 'max:100000000'],
             'other_deduction' => ['sometimes', 'integer', 'min:0', 'max:100000000'],
-            'lop_days' => ['sometimes', 'numeric', 'min:0', 'max:31'],
+            // Null puts back what payroll works out from attendance, or from the advance's plan.
+            'lop_days' => ['sometimes', 'nullable', 'numeric', 'min:0', 'max:31'],
+            'advance_recovery' => ['sometimes', 'nullable', 'integer', 'min:0', 'max:100000000'],
             'note' => ['nullable', 'string', 'max:300'],
-        ]);
+        ], ['adjustments.*.name.required' => 'Say what it is for.', 'adjustments.*.amount.min' => 'Enter an amount.']);
         $slip = Payslip::where('payroll_run_id', $id)->findOrFail($slipId);
-        if (array_key_exists('lop_days', $data)) {
-            // Manual LOP override (e.g. a late approval) – re-price it at the same daily rate.
-            $data['lop_amount'] = min($slip->gross, (int) round($slip->gross / $slip->days_in_month * $data['lop_days']));
-        }
 
         return $this->ok($this->payroll->adjust($slip, $data), 'Payslip updated.');
+    }
+
+    public function recalculatePayroll(int $id): JsonResponse
+    {
+        $this->payroll->recalculate(PayrollRun::findOrFail($id));
+
+        return $this->ok($this->runDetail($id), 'Payroll worked out again from attendance, salaries and advances.');
+    }
+
+    public function leaveOut(Request $request, int $id): JsonResponse
+    {
+        $data = $request->validate(['user_id' => ['required', 'integer'], 'out' => ['required', 'boolean']]);
+        $this->payroll->leaveOut(PayrollRun::findOrFail($id), $data['user_id'], (bool) $data['out']);
+
+        return $this->ok($this->runDetail($id), $data['out'] ? 'Left out of this payroll.' : 'Added to this payroll.');
+    }
+
+    public function reopenPayroll(int $id): JsonResponse
+    {
+        return $this->ok($this->payroll->reopen(PayrollRun::findOrFail($id)), 'Payroll is a draft again. Staff can’t see it until you finalize.');
+    }
+
+    public function undoPayroll(int $id): JsonResponse
+    {
+        return $this->ok($this->payroll->undoPay(PayrollRun::findOrFail($id)), 'Payment undone. The salaries are out of expenses.');
     }
 
     public function finalizePayroll(int $id): JsonResponse

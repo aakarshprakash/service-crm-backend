@@ -9,6 +9,8 @@ use App\Models\DeviceToken;
 use App\Models\SubscriptionPlan;
 use App\Models\Tenant;
 use App\Models\User;
+use App\Models\WebPushSubscription;
+use App\Services\Messaging\WebPushKeys;
 use App\Services\NotificationService;
 use App\Services\OtpService;
 use App\Services\TenantProvisioningService;
@@ -62,7 +64,7 @@ class AuthController extends Controller
      * Web app login for staff and super admins, covering every role and the 2FA step.
      * Mobile clients use the narrower POST /auth/token instead.
      */
-    public function login(Request $request, Google2FA $google2fa): JsonResponse
+    public function login(Request $request): JsonResponse
     {
         $credentials = $request->validate([
             'email' => ['required', 'email', 'max:150'],
@@ -72,13 +74,8 @@ class AuthController extends Controller
 
         $user = $this->attempt(strtolower($credentials['email']), $credentials['password']);
 
-        if ($user->hasTwoFactor()) {
-            if (empty($credentials['code'])) {
-                return $this->ok(['two_factor' => true], 'Enter the 6-digit code from your authenticator app.');
-            }
-            if (! $google2fa->verifyKey($user->two_factor_secret, $credentials['code'], 1)) {
-                throw ValidationException::withMessages(['code' => 'Invalid authentication code.']);
-            }
+        if ($challenge = $this->twoFactorChallenge($user, $credentials['code'] ?? null)) {
+            return $challenge;
         }
 
         $user->forceFill(['last_login_at' => now()])->saveQuietly();
@@ -97,6 +94,9 @@ class AuthController extends Controller
             'company' => ['nullable', 'string', 'max:40'],
             // Which phone app is signing in; older technician builds don't send it.
             'app' => ['nullable', Rule::in(['technician', 'manager'])],
+            // Builds that can ask for the sign-in code say so; older ones are told to use the web.
+            'two_factor' => ['nullable', 'boolean'],
+            'code' => ['nullable', 'string', 'max:10'],
         ]);
         $manager = ($data['app'] ?? null) === 'manager';
 
@@ -118,14 +118,17 @@ class AuthController extends Controller
         if ($user->role !== Role::Technician && ! $user->role->isOffice()) {
             throw ValidationException::withMessages(['login' => 'This account cannot sign in to the mobile app.']);
         }
-        if ($user->hasTwoFactor()) {
-            throw ValidationException::withMessages(['login' => 'Accounts with two-factor authentication must sign in on the web.']);
-        }
         if ($manager && $user->role === Role::Technician) {
             throw ValidationException::withMessages(['login' => 'Technicians sign in with the Servon Technician app.']);
         }
         if ($manager && ! $user->tenant?->feature('manager_app')) {
             throw ValidationException::withMessages(['login' => 'The Servon Manager app is not included in your company’s plan. Contact Servon support to add it.']);
+        }
+        if ($user->needsTwoFactor() && ! ($data['two_factor'] ?? false)) {
+            throw ValidationException::withMessages(['login' => 'This account asks for a sign-in code. Update the app to enter it, or sign in on the web.']);
+        }
+        if ($challenge = $this->twoFactorChallenge($user, $data['code'] ?? null)) {
+            return $challenge;
         }
 
         $user->forceFill(['last_login_at' => now()])->saveQuietly();
@@ -248,44 +251,100 @@ class AuthController extends Controller
         return $this->ok(null, 'Password updated. You can now sign in.');
     }
 
-    // ---- Two-factor authentication (TOTP) for admins -------------------
+    // ---- Two-step sign-in: a code from an authenticator app (TOTP) or by email ----
 
-    public function twoFactorSetup(Request $request, Google2FA $google2fa): JsonResponse
+    /** Null when no code is needed or the code is right; otherwise the answer asking for one. */
+    private function twoFactorChallenge(User $user, ?string $code): ?JsonResponse
     {
+        if (! $user->needsTwoFactor()) {
+            return null;
+        }
+        $byEmail = $user->two_factor_method === 'email';
+        $otp = app(OtpService::class);
+        if ($code === null || $code === '') {
+            if ($byEmail) {
+                $otp->issueByEmail($user, 'two_factor');
+            }
+
+            return $this->ok(
+                ['two_factor' => true, 'method' => $byEmail ? 'email' : 'app', 'sent_to' => $byEmail ? self::maskEmail($user->email) : null],
+                $byEmail ? 'We emailed you a 6-digit code.' : 'Enter the 6-digit code from your authenticator app.'
+            );
+        }
+        $valid = $byEmail
+            ? $otp->verifyForUser($user, 'two_factor', $code)
+            : (bool) app(Google2FA::class)->verifyKey($user->two_factor_secret, $code, 1);
+        if (! $valid) {
+            throw ValidationException::withMessages(['code' => $byEmail ? 'This code is wrong or has expired. Check the latest email, or send a new code.' : 'Wrong code. Enter the one your authenticator app shows now.']);
+        }
+
+        return null;
+    }
+
+    private static function maskEmail(string $email): string
+    {
+        [$name, $domain] = explode('@', $email, 2) + [1 => ''];
+
+        return mb_substr($name, 0, 2).str_repeat('•', max(2, mb_strlen($name) - 2)).'@'.$domain;
+    }
+
+    /** Starts setup: a QR code for an authenticator app, or a code sent to the person's email. */
+    public function twoFactorSetup(Request $request, Google2FA $google2fa, OtpService $otp): JsonResponse
+    {
+        $method = $request->validate(['method' => ['sometimes', Rule::in(['app', 'email'])]])['method'] ?? 'app';
         $user = $request->user();
+        if (! $user->twoFactorAllowed()) {
+            throw ValidationException::withMessages(['two_factor' => 'Your company has two-step sign-in switched off.']);
+        }
         if ($user->hasTwoFactor()) {
-            throw ValidationException::withMessages(['two_factor' => 'Two-factor authentication is already enabled.']);
+            throw ValidationException::withMessages(['two_factor' => 'Two-step sign-in is already on.']);
+        }
+        if ($method === 'email') {
+            if (! $user->email || str_ends_with($user->email, '.local')) {
+                throw ValidationException::withMessages(['method' => 'Your account has no real email address. Use an authenticator app, or ask your administrator to add your email.']);
+            }
+            $otp->issueByEmail($user, 'two_factor_setup');
+
+            return $this->ok(['method' => 'email', 'sent_to' => $user->email], 'We emailed you a 6-digit code.');
         }
         $secret = $google2fa->generateSecretKey(32);
         $user->forceFill(['two_factor_secret' => $secret, 'two_factor_confirmed_at' => null])->save();
 
         return $this->ok([
+            'method' => 'app',
             'secret' => $secret,
             'otpauth_url' => $google2fa->getQRCodeUrl(config('app.name'), $user->email, $secret),
         ]);
     }
 
-    public function twoFactorConfirm(Request $request, Google2FA $google2fa): JsonResponse
+    public function twoFactorConfirm(Request $request, Google2FA $google2fa, OtpService $otp): JsonResponse
     {
-        $request->validate(['code' => ['required', 'digits:6']]);
+        $method = $request->validate(['code' => ['required', 'digits:6'], 'method' => ['sometimes', Rule::in(['app', 'email'])]])['method'] ?? 'app';
         $user = $request->user();
-        if (! $user->two_factor_secret || ! $google2fa->verifyKey($user->two_factor_secret, $request->string('code'), 1)) {
+        if (! $user->twoFactorAllowed() || $user->hasTwoFactor()) {
+            throw ValidationException::withMessages(['two_factor' => $user->hasTwoFactor() ? 'Two-step sign-in is already on.' : 'Your company has two-step sign-in switched off.']);
+        }
+        if ($method === 'email') {
+            if (! $otp->verifyForUser($user, 'two_factor_setup', $request->string('code'))) {
+                throw ValidationException::withMessages(['code' => 'This code is wrong or has expired.']);
+            }
+        } elseif (! $user->two_factor_secret || ! $google2fa->verifyKey($user->two_factor_secret, $request->string('code'), 1)) {
             throw ValidationException::withMessages(['code' => 'Invalid code. Check your authenticator app and try again.']);
         }
-        $user->forceFill(['two_factor_confirmed_at' => now()])->save();
-        Audit::log('auth.2fa_enabled', $user, [], $user->tenant_id);
+        $user->forceFill(['two_factor_method' => $method, 'two_factor_confirmed_at' => now()] + ($method === 'email' ? ['two_factor_secret' => null] : []))->save();
+        Audit::log('auth.2fa_enabled', $user, ['method' => $method], $user->tenant_id);
 
-        return $this->ok(['user' => $this->profile($user)], 'Two-factor authentication enabled.');
+        return $this->ok(['user' => $this->profile($user)], 'Two-step sign-in is on.');
     }
 
     public function twoFactorDisable(Request $request): JsonResponse
     {
         $request->validate(['password' => ['required', 'current_password']]);
         $user = $request->user();
-        $user->forceFill(['two_factor_secret' => null, 'two_factor_confirmed_at' => null])->save();
+        $user->forceFill(['two_factor_secret' => null, 'two_factor_method' => 'app', 'two_factor_confirmed_at' => null])->save();
         Audit::log('auth.2fa_disabled', $user, [], $user->tenant_id);
 
-        return $this->ok(['user' => $this->profile($user)], 'Two-factor authentication disabled.');
+        return $this->ok(['user' => $this->profile($user)], 'Two-step sign-in is off.');
     }
 
     // ---- Customer portal: phone + OTP (FR-11.1) ------------------------
@@ -416,6 +475,56 @@ class AuthController extends Controller
             : 'Push is not configured on the server yet (PUSH_DRIVER is not "fcm"). Ask your administrator.');
     }
 
+    /** What a browser needs to turn on pop-up notifications. Null: not available on this server. */
+    public function webPushKey(WebPushKeys $keys): JsonResponse
+    {
+        return $this->ok(['public_key' => $keys->get()['publicKey'] ?? null]);
+    }
+
+    /** Pop-up notifications on in this browser, until this sign-in ends. */
+    public function registerBrowser(Request $request): JsonResponse
+    {
+        // Servon support signed in as someone must not collect that person's notifications.
+        abort_if(Impersonation::id() !== null, 403, 'Not available while signed in as someone else.');
+        $data = $request->validate([
+            'endpoint' => ['required', 'string', 'max:2000', function (string $attribute, mixed $value, \Closure $fail) {
+                if (! is_string($value) || ! WebPushSubscription::isPushService($value)) {
+                    $fail('This browser is not supported for notifications.');
+                }
+            }],
+            // Fixed lengths: a 65-byte public key and a 16-byte secret, base64url.
+            'keys.p256dh' => ['required', 'string', 'regex:/^B[A-Za-z0-9_-]{86}=?$/'],
+            'keys.auth' => ['required', 'string', 'regex:/^[A-Za-z0-9_-]{22}={0,2}$/'],
+        ]);
+        $session = $request->user()->currentAccessToken();
+        // One row per browser: whoever signed in last on it gets the pop-ups.
+        WebPushSubscription::updateOrCreate(['endpoint_hash' => WebPushSubscription::hash($data['endpoint'])], [
+            'user_id' => $request->user()->id,
+            'access_token_id' => $session instanceof PersonalAccessToken ? $session->id : null,
+            'endpoint' => $data['endpoint'],
+            'p256dh' => $data['keys']['p256dh'],
+            'auth' => $data['keys']['auth'],
+        ]);
+
+        return $this->ok(null, 'Pop-up notifications are on in this browser.');
+    }
+
+    public function unregisterBrowser(Request $request): JsonResponse
+    {
+        $data = $request->validate(['endpoint' => ['required', 'string', 'max:2000']]);
+        $request->user()->webPushSubscriptions()->where('endpoint_hash', WebPushSubscription::hash($data['endpoint']))->delete();
+
+        return $this->ok(null, 'Pop-up notifications are off in this browser.');
+    }
+
+    public function testBrowserPush(Request $request, NotificationService $notifications): JsonResponse
+    {
+        $browsers = $notifications->pushToBrowsers($request->user(), 'test', 'Notifications are working', 'You will get a pop-up like this when something needs you.', ['test' => 1]);
+        abort_if($browsers === 0, 422, 'Turn on pop-up notifications in this browser first.');
+
+        return $this->ok(['browsers' => $browsers], 'Test sent. It should pop up in a few seconds.');
+    }
+
     private function attempt(string $email, string $password): User
     {
         $user = User::where('email', $email)->first();
@@ -476,6 +585,8 @@ class AuthController extends Controller
             'punch_status' => $user->punch_status,
             'punched_at' => $user->punched_at,
             'two_factor_enabled' => $user->hasTwoFactor(),
+            'two_factor_method' => $user->hasTwoFactor() ? $user->two_factor_method : null,
+            'two_factor_allowed' => $user->twoFactorAllowed(),
             'must_change_password' => $user->mustChangePassword(),
             'abilities' => $user->abilities(),
             'impersonating' => Impersonation::id() !== null,
