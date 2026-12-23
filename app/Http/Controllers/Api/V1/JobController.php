@@ -412,9 +412,15 @@ class JobController extends Controller
         $data = $request->validate([
             'customer_satisfaction_code' => ['nullable', 'string', 'max:50'],
             'note' => ['nullable', 'string', 'max:500'],
-        ]);
+            // The brand's complaint number is often what the office is chasing while taking feedback, so it can be set here too.
+            'external_call_id' => ['sometimes', ...$this->externalCallIdRules($job->id)],
+        ], self::EXTERNAL_CALL_ID_MESSAGES);
         if ($job->status !== JobStatus::Completed) {
             throw ValidationException::withMessages(['customer_satisfaction_code' => 'Feedback is taken once the job is completed.']);
+        }
+        $externalChanged = array_key_exists('external_call_id', $data) && $data['external_call_id'] !== $job->external_call_id;
+        if ($externalChanged) {
+            $job->external_call_id = $data['external_call_id'];
         }
 
         $code = trim((string) ($data['customer_satisfaction_code'] ?? ''));
@@ -425,7 +431,7 @@ class JobController extends Controller
         $job->feedback_taken_by ??= $user->id;
         $job->feedback_note = trim((string) ($data['note'] ?? '')) ?: $job->feedback_note;
         $job->save();
-        $this->jobs->addNote($job, 'Customer feedback collected'.($code !== '' ? " · code {$code}" : '').(! empty($data['note']) ? " – {$data['note']}" : '').'.', $user);
+        $this->jobs->addNote($job, 'Customer feedback collected'.($code !== '' ? " · code {$code}" : '').(! empty($data['note']) ? " – {$data['note']}" : '').($externalChanged ? ' · External CRM call ID '.($job->external_call_id ?: 'removed') : '').'.', $user);
 
         return $this->ok($job->load('feedbackTaker:id,name'), 'Feedback saved.');
     }
