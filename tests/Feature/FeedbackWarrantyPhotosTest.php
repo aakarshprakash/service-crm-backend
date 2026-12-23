@@ -94,6 +94,24 @@ class FeedbackWarrantyPhotosTest extends TestCase
         $this->assertSame([$open->id], $this->techJobIds());
     }
 
+    public function test_the_office_can_set_the_external_crm_call_id_while_taking_feedback(): void
+    {
+        $customer = $this->makeCustomer($this->tenant);
+        $this->makeJob($this->tenant, $customer, $this->tech, ['status' => 'completed', 'completed_at' => now()->subDays(5), 'external_call_id' => 'TAKEN1']);
+        $b = $this->makeJob($this->tenant, $customer, $this->tech, ['status' => 'completed', 'completed_at' => now()->subDays(5)]);
+
+        $this->actingAsUser($this->admin);
+        $this->postJson("/api/v1/jobs/{$b->id}/feedback", ['note' => 'x', 'external_call_id' => 'TAKEN1'])->assertStatus(422)->assertJsonValidationErrors('external_call_id');
+        $this->postJson("/api/v1/jobs/{$b->id}/feedback", ['note' => 'x', 'external_call_id' => 'BR-9'])->assertOk();
+        $this->assertSame('BR-9', $b->fresh()->external_call_id);
+
+        // Leaving it out keeps it; sending null clears it.
+        $this->postJson("/api/v1/jobs/{$b->id}/feedback", ['note' => 'y'])->assertOk();
+        $this->assertSame('BR-9', $b->fresh()->external_call_id);
+        $this->postJson("/api/v1/jobs/{$b->id}/feedback", ['external_call_id' => null])->assertOk();
+        $this->assertNull($b->fresh()->external_call_id);
+    }
+
     public function test_the_pending_filter_lists_every_completed_job_nobody_has_recorded_feedback_for(): void
     {
         $customer = $this->makeCustomer($this->tenant);
