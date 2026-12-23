@@ -12,6 +12,7 @@ enum Role: string
     case HrExecutive = 'hr_executive';
     case StoreKeeper = 'store_keeper';
     case ServiceTracker = 'service_tracker';
+    case Staff = 'staff';
     case Technician = 'technician';
     case Customer = 'customer';
 
@@ -26,7 +27,7 @@ enum Role: string
     {
         return [
             self::Admin->value, self::Coordinator->value, self::Accountant->value, self::HeadEngineer->value,
-            self::HrExecutive->value, self::StoreKeeper->value, self::ServiceTracker->value,
+            self::HrExecutive->value, self::StoreKeeper->value, self::ServiceTracker->value, self::Staff->value,
         ];
     }
 
@@ -46,6 +47,7 @@ enum Role: string
             self::HrExecutive => 'HR Executive',
             self::StoreKeeper => 'Store Keeper',
             self::ServiceTracker => 'Service Tracker',
+            self::Staff => 'Staff',
             self::Technician => 'Technician',
             self::Customer => 'Customer',
         };

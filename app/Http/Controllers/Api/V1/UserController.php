@@ -82,6 +82,7 @@ class UserController extends Controller
     public function store(Request $request): JsonResponse
     {
         $data = $this->validated($request);
+        $this->cleanExtraRoles($data, null, $request);
         $locations = $this->pullLocations($data);
         $tenant = app(TenantContext::class)->tenant();
         $this->enforcePlanLimits($data['role']);
@@ -109,6 +110,7 @@ class UserController extends Controller
     {
         $user = User::inTenant()->where('role', '!=', Role::Customer->value)->findOrFail($id);
         $data = $this->validated($request, $user);
+        $this->cleanExtraRoles($data, $user, $request);
         $locations = $this->pullLocations($data);
 
         if ($user->id === $request->user()->id && isset($data['role']) && $data['role'] !== $user->role->value) {
@@ -294,11 +296,38 @@ class UserController extends Controller
             'phone' => ['nullable', 'string', 'max:20', 'regex:/^\+?[0-9 \-]{7,20}$/',
                 Rule::unique('users', 'phone')->where('tenant_id', $tenantId)->ignore($user?->id)],
             'role' => [$user ? 'sometimes' : 'required', Rule::in(Role::staffRoles())],
+            'extra_roles' => ['sometimes', 'nullable', 'array', 'max:8'],
+            'extra_roles.*' => ['string', 'distinct', Rule::in(Role::officeRoles())],
             'branch_id' => ['nullable', 'integer', Rule::exists(Branch::class, 'id')->where('tenant_id', $tenantId)],
             'password' => ['nullable', 'string', PasswordRule::defaults()],
             'service_location_ids' => ['sometimes', 'array', 'max:200'],
             'service_location_ids.*' => ['integer', Rule::exists('service_locations', 'id')->where('tenant_id', $tenantId)],
         ]);
+    }
+
+    /**
+     * Extra roles only add office abilities: a technician gets none, the main role is not repeated,
+     * and nobody changes their own (same as the main role).
+     */
+    private function cleanExtraRoles(array &$data, ?User $user, Request $request): void
+    {
+        $main = $data['role'] ?? $user?->role->value;
+        if (! array_key_exists('extra_roles', $data)) {
+            if ($user?->extra_roles && $main === Role::Technician->value) {
+                $data['extra_roles'] = null; // became a technician: office extras no longer apply
+            }
+
+            return;
+        }
+        $extras = array_values(array_diff($data['extra_roles'] ?? [], [$main]));
+        if ($extras && $main === Role::Technician->value) {
+            throw ValidationException::withMessages(['extra_roles' => 'A technician cannot have extra roles. Give them an office role as the main role instead.']);
+        }
+        $current = $user?->extra_roles ?? [];
+        if ($user && $user->id === $request->user()->id && collect($extras)->sort()->values()->all() !== collect($current)->sort()->values()->all()) {
+            throw ValidationException::withMessages(['extra_roles' => 'You cannot change your own extra roles.']);
+        }
+        $data['extra_roles'] = $extras ?: null;
     }
 
     /** Service locations are a relation, not a column. */

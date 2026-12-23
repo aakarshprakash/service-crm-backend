@@ -24,7 +24,7 @@ class User extends Authenticatable
     use Auditable, HasApiTokens, HasFactory, Notifiable;
 
     protected $fillable = [
-        'name', 'email', 'phone', 'password', 'role', 'branch_id', 'status', 'photo_path',
+        'name', 'email', 'phone', 'password', 'role', 'extra_roles', 'branch_id', 'status', 'photo_path',
     ];
 
     protected $hidden = ['password', 'remember_token', 'two_factor_secret'];
@@ -41,6 +41,7 @@ class User extends Authenticatable
             'password_changed_at' => 'datetime',
             'password' => 'hashed',
             'role' => Role::class,
+            'extra_roles' => 'array',
         ];
     }
 
@@ -145,11 +146,17 @@ class User extends Authenticatable
         return ! $this->tenant || (bool) $this->tenant->setting('security.two_factor', true);
     }
 
-    /** Abilities from config/permissions.php for this user's role. */
+    /** The main role, then any extra office roles; their abilities add up. The main role alone decides the app and home page. */
+    public function roleValues(): array
+    {
+        return array_values(array_unique([$this->role->value, ...($this->extra_roles ?? [])]));
+    }
+
+    /** Abilities from config/permissions.php for this user's roles. */
     public function abilities(): array
     {
-        $role = $this->role->value;
+        $mine = $this->roleValues();
 
-        return array_keys(array_filter(config('permissions'), fn ($roles) => in_array($role, $roles, true)));
+        return array_keys(array_filter(config('permissions'), fn ($roles) => (bool) array_intersect($mine, $roles)));
     }
 }

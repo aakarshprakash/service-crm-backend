@@ -43,6 +43,21 @@ class PaymentTest extends TestCase
         $this->getJson("/api/v1/invoices/{$invoice->id}")->assertJsonPath('data.payment_status', 'paid');
     }
 
+    public function test_payments_list_filters_to_one_customer(): void
+    {
+        ['tenant' => $tenant] = $this->makeTenant();
+        $mine = $this->invoice($tenant);
+        $other = $this->invoice($tenant);
+        $this->actingAsUser($this->makeUser($tenant, Role::Accountant));
+        $this->postJson("/api/v1/invoices/{$mine->id}/pay", ['amount' => 30000, 'method' => 'cash'])->assertCreated();
+        $this->postJson("/api/v1/invoices/{$other->id}/pay", ['amount' => 20000, 'method' => 'cash'])->assertCreated();
+
+        $rows = $this->getJson("/api/v1/payments?customer_id={$mine->customer_id}")->assertOk()->json('data');
+        $this->assertCount(1, $rows);
+        $this->assertSame($mine->id, $rows[0]['invoice']['id']);
+        $this->assertCount(2, $this->getJson('/api/v1/payments')->json('data'));
+    }
+
     public function test_invoice_pdf_downloads(): void
     {
         ['tenant' => $tenant, 'admin' => $admin] = $this->makeTenant();
