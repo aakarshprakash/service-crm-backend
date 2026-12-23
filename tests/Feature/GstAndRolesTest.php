@@ -218,4 +218,25 @@ class GstAndRolesTest extends TestCase
         $this->actingAsUser($he)->getJson('/api/v1/dashboard')->assertOk()->assertJsonPath('data.revenue.outstanding', 0)
             ->assertJsonPath('data.revenue.collected_today', 0)->assertJsonPath('data.today.completed', 0)->assertJsonStructure(['data' => ['today' => ['visits', 'logged']]]);
     }
+
+    public function test_staff_only_punch_and_see_their_own_attendance_leave_advances_and_payslips(): void
+    {
+        $this->actingAsUser($this->admin)->postJson('/api/v1/users', [
+            'name' => 'Office helper', 'email' => 'staff@acme.test', 'role' => 'staff', 'password' => 'Secret@123',
+        ])->assertCreated()->assertJsonPath('data.role', 'staff');
+        $this->forgetGuards();
+
+        $staff = $this->makeUser($this->tenant, Role::Staff)->fresh();
+        $this->actingAsUser($staff);
+        $me = $this->getJson('/api/v1/auth/me')->assertOk();
+        $this->assertEqualsCanonicalizing(['punch', 'self.service'], $me->json('data.user.abilities'));
+        $me->assertJsonPath('data.user.role_label', 'Staff');
+
+        foreach (['my/punch', 'my/attendance', 'my/leaves', 'my/salary-advances', 'my/payslips'] as $path) {
+            $this->getJson("/api/v1/$path")->assertOk();
+        }
+        foreach (['dashboard', 'jobs', 'customers', 'invoices', 'hr/attendance/daily', 'users/options'] as $path) {
+            $this->getJson("/api/v1/$path")->assertForbidden();
+        }
+    }
 }

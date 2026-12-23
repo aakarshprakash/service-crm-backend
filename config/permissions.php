@@ -13,6 +13,7 @@
 |   hr_executive     – employees, attendance, leave, payroll
 |   store_keeper     – stock and assets
 |   service_tracker  – call centre: customers and jobs, and technicians' cancel / resume requests (Approvals)
+|   staff            – only their own attendance (punch), leave, salary advance and payslips; not in $office below
 */
 
 $staff = ['admin', 'coordinator', 'accountant'];
@@ -41,10 +42,10 @@ return [
     'jobs.approve_resume' => ['admin', 'coordinator', 'head_engineer', 'service_tracker'], // lets a technician go back to a job they left pending
     'jobs.parts' => ['admin', 'coordinator', 'head_engineer', 'service_tracker', 'store_keeper'], // order part on a job, mark it arrived
     'visits.execute' => ['technician'],
-    'punch' => [...$office, 'technician'], // v2.1: office staff punch too (geo-fenced attendance)
+    'punch' => [...$office, 'technician', 'staff'], // v2.1: office staff punch too (geo-fenced attendance)
 
     // HR (v2.1)
-    'self.service' => [...$office, 'technician'], // own attendance, leave, payslips
+    'self.service' => [...$office, 'technician', 'staff'], // own attendance, leave, payslips
     'hr.view' => ['admin', 'coordinator', 'head_engineer', 'hr_executive'], // attendance register / who's in today
     'hr.manage' => ['admin', 'hr_executive'],                                // correct attendance
     'leave.approve' => ['admin', 'coordinator', 'head_engineer', 'hr_executive'],
