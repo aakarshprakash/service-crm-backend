@@ -259,6 +259,8 @@ class InvoiceController extends Controller
             ->when($request->filled('method'), fn ($q) => $q->where('method', $request->string('method')))
             ->when($request->filled('status'), fn ($q) => $q->where('status', $request->string('status')))
             ->when($request->filled('collected_by'), fn ($q) => $q->where('collected_by', $request->integer('collected_by')))
+            // One customer's payments, for their dues page.
+            ->when($request->filled('customer_id'), fn ($q) => $q->whereHas('invoice', fn ($i) => $i->where('customer_id', $request->integer('customer_id'))))
             // Dates are the company's local days.
             ->when($request->filled('from'), fn ($q) => $q->where('paid_at', '>=', CarbonImmutable::parse($request->input('from'), $tz)->startOfDay()->utc()))
             ->when($request->filled('to'), fn ($q) => $q->where('paid_at', '<=', CarbonImmutable::parse($request->input('to'), $tz)->endOfDay()->utc()))
