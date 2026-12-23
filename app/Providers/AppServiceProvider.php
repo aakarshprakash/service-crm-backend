@@ -44,7 +44,7 @@ class AppServiceProvider extends ServiceProvider
 
         // RBAC: one Gate per ability from config/permissions.php (SRS §4).
         foreach (config('permissions') as $ability => $roles) {
-            Gate::define($ability, fn (User $user) => in_array($user->role->value, $roles, true));
+            Gate::define($ability, fn (User $user) => (bool) array_intersect($user->roleValues(), $roles));
         }
 
         // Password-reset links point to the React app.

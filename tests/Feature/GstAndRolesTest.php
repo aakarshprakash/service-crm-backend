@@ -239,4 +239,30 @@ class GstAndRolesTest extends TestCase
             $this->getJson("/api/v1/$path")->assertForbidden();
         }
     }
+
+    public function test_extra_roles_add_their_abilities_and_can_be_taken_away(): void
+    {
+        $this->actingAsUser($this->admin);
+        $id = $this->postJson('/api/v1/users', [
+            'name' => 'Front desk', 'email' => 'desk@acme.test', 'role' => 'staff', 'password' => 'Secret@123',
+            'extra_roles' => ['hr_executive', 'staff'],
+        ])->assertCreated()->assertJsonPath('data.extra_roles', ['hr_executive'])->json('data.id');
+
+        // A technician cannot carry office roles, and nobody changes their own.
+        $this->postJson('/api/v1/users', ['name' => 'Tech', 'email' => 'tech2@acme.test', 'role' => 'technician', 'password' => 'Secret@123', 'extra_roles' => ['accountant']])
+            ->assertStatus(422)->assertJsonValidationErrors('extra_roles');
+        $this->patchJson("/api/v1/users/{$this->admin->id}", ['extra_roles' => ['accountant']])->assertStatus(422)->assertJsonValidationErrors('extra_roles');
+        $this->forgetGuards();
+
+        $desk = User::findOrFail($id);
+        $desk->forceFill(['must_change_password' => false])->save(); // past the first-sign-in password change
+        $this->actingAsUser($desk);
+        $this->assertContains('payroll.manage', $this->getJson('/api/v1/auth/me')->json('data.user.abilities'));
+        $this->getJson('/api/v1/hr/attendance/daily')->assertOk(); // the route's gate counts the extra role too
+        $this->forgetGuards();
+
+        $this->actingAsUser($this->admin)->patchJson("/api/v1/users/{$id}", ['extra_roles' => []])->assertOk()->assertJsonPath('data.extra_roles', null);
+        $this->forgetGuards();
+        $this->actingAsUser($desk->fresh())->getJson('/api/v1/hr/attendance/daily')->assertForbidden();
+    }
 }
