@@ -29,6 +29,27 @@ class InventoryItemImportTest extends TestCase
         $this->actingAsUser($this->admin);
     }
 
+    public function test_an_item_shows_its_branch_stock_and_only_an_unused_one_can_be_deleted(): void
+    {
+        $new = $this->postJson('/api/v1/inventory/items', ['code' => 'NEW1', 'name' => 'Unused part', 'type' => 'spare', 'unit_of_measure' => 'nos', 'unit_price' => 1000])->assertCreated()->json('data.id');
+        $used = $this->postJson('/api/v1/inventory/items', ['code' => 'USED1', 'name' => 'Stocked part', 'type' => 'spare', 'unit_of_measure' => 'nos', 'unit_price' => 1000])->assertCreated()->json('data.id');
+        $branch = $this->inTenant($this->tenant, fn () => \App\Models\Branch::first());
+        $this->postJson('/api/v1/inventory/stock-in', ['branch_id' => $branch->id, 'lines' => [['item_id' => $used, 'quantity' => 3, 'unit_cost' => 500]]])->assertCreated();
+
+        $this->getJson("/api/v1/inventory/items/$used")->assertOk()
+            ->assertJsonPath('data.can_delete', false)
+            ->assertJsonPath('data.branches.0.quantity', 3)
+            ->assertJsonPath('data.branches.0.avg_unit_cost', 500);
+        $this->deleteJson("/api/v1/inventory/items/$used")->assertStatus(422)->assertJsonValidationErrors('item');
+
+        $this->getJson("/api/v1/inventory/items/$new")->assertOk()->assertJsonPath('data.can_delete', true);
+        $this->deleteJson("/api/v1/inventory/items/$new")->assertOk();
+        $this->getJson("/api/v1/inventory/items/$new")->assertNotFound();
+
+        $supplier = $this->postJson('/api/v1/suppliers', ['name' => 'Cool Parts'])->assertCreated()->json('data.id');
+        $this->getJson("/api/v1/suppliers/$supplier")->assertOk()->assertJsonPath('data.name', 'Cool Parts');
+    }
+
     private function sheet(array $rows): UploadedFile
     {
         $book = new Spreadsheet;

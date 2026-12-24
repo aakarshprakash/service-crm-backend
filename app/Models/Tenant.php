@@ -83,7 +83,15 @@ class Tenant extends Model
         'invoice_edit' => ['enabled' => false, 'changed_by' => null, 'changed_at' => null],
         // Geo-fenced attendance: off | flag (record outside punches) | enforce (block them).
         // auto_punch_out_at: HH:MM (company time) when anyone still punched in is punched out; null = never.
-        'attendance' => ['geofence' => 'off', 'geofence_technicians' => false, 'require_location' => false, 'auto_punch_out_at' => null],
+        // Pay rules, all off by default so nobody's pay changes until they are switched on:
+        // late_count: every this many late days in a month cut late_cut_days (0.5 | 1) of pay; 0 = off.
+        // half_day_below / absent_below: hours worked under which a punched working day counts as a half day / absent; null = off.
+        // overtime_pay: pay time past the shift at overtime_rate × the hourly rate, on days with at least overtime_after extra minutes.
+        'attendance' => [
+            'geofence' => 'off', 'geofence_technicians' => false, 'require_location' => false, 'auto_punch_out_at' => null,
+            'late_count' => 0, 'late_cut_days' => 0.5, 'half_day_below' => null, 'absent_below' => null,
+            'overtime_pay' => false, 'overtime_rate' => 1, 'overtime_after' => 30,
+        ],
         // GST (applies once the company GSTIN is set). Prices are GST-inclusive; rates in %.
         // job_bills / walkin_bills: whether a new bill starts as a GST or non-GST bill. Each bill can still be changed.
         // estimates: how a new estimate starts (gst | non_gst). estimate_prices: whether the rates typed on a GST

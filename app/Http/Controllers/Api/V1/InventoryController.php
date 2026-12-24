@@ -70,6 +70,54 @@ class InventoryController extends Controller
         return $this->ok($item, 'Item updated.');
     }
 
+    /** One item with its stock in each branch, what technicians hold, and whether it can still be deleted. */
+    public function showItem(Request $request, int $id): JsonResponse
+    {
+        $item = InventoryItem::findOrFail($id);
+        $office = ! $request->user()->isTechnician();
+        $branches = InventoryStock::where('item_id', $id)
+            ->join('branches', 'branches.id', '=', 'inventory_stock.branch_id')
+            ->orderBy('branches.name')
+            ->get(['inventory_stock.branch_id', 'branches.name as branch_name', 'inventory_stock.quantity_available', 'inventory_stock.avg_unit_cost'])
+            ->map(fn ($s) => [
+                'branch_id' => $s->branch_id,
+                'branch_name' => $s->branch_name,
+                'quantity' => (float) $s->quantity_available,
+                // Purchase cost is office information, not for technicians.
+                'avg_unit_cost' => $office ? (int) $s->avg_unit_cost : null,
+            ]);
+
+        return $this->ok([
+            'item' => $item,
+            'branches' => $branches,
+            'with_technicians' => (float) TechnicianStock::where('item_id', $id)->sum('quantity'),
+            'can_delete' => ! $this->itemHasHistory($id),
+        ]);
+    }
+
+    /** Only an item that was never stocked, moved, billed or quoted can go; otherwise make it inactive. */
+    public function destroyItem(int $id): JsonResponse
+    {
+        $item = InventoryItem::findOrFail($id);
+        if ($this->itemHasHistory($id)) {
+            throw ValidationException::withMessages(['item' => 'This item has stock movements, bills or estimates, so it can’t be deleted. Mark it inactive instead.']);
+        }
+        $item->delete();
+
+        return $this->ok(null, 'Item deleted.');
+    }
+
+    private function itemHasHistory(int $id): bool
+    {
+        foreach (['inventory_transactions', 'job_inventory_usage', 'technician_stock_moves', 'invoice_items', 'estimate_items', 'visit_charges'] as $table) {
+            if (DB::table($table)->where('item_id', $id)->exists()) {
+                return true;
+            }
+        }
+
+        return InventoryStock::where('item_id', $id)->where('quantity_available', '!=', 0)->exists();
+    }
+
     /** Blank sheet for bulk add/update of items (spares, consumables and stock-untracked "common" parts). */
     public function itemsTemplate(InventoryItemImportService $imports): BinaryFileResponse
     {
@@ -225,6 +273,7 @@ class InventoryController extends Controller
         $rows = TechnicianStock::with(['technician:id,name', 'item:id,code,name,type,unit_of_measure,unit_price', 'branch:id,name'])
             ->where('quantity', '>', 0)
             ->when($request->filled('technician_id'), fn ($q) => $q->where('technician_id', $request->integer('technician_id')))
+            ->when($request->filled('item_id'), fn ($q) => $q->where('item_id', $request->integer('item_id')))
             ->when($request->filled('search'), function ($q) use ($request) {
                 $like = $this->like($request->string('search'));
                 $q->whereHas('item', fn ($i) => $i->where('name', 'like', $like)->orWhere('code', 'like', $like));
@@ -298,6 +347,11 @@ class InventoryController extends Controller
     public function storeSupplier(Request $request): JsonResponse
     {
         return $this->created(Supplier::create($request->validate($this->supplierRules())), 'Supplier added.');
+    }
+
+    public function showSupplier(int $id): JsonResponse
+    {
+        return $this->ok(Supplier::findOrFail($id));
     }
 
     public function updateSupplier(Request $request, int $id): JsonResponse

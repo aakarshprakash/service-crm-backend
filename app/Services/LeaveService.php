@@ -20,7 +20,7 @@ class LeaveService
         if ($halfDay) {
             return 0.5;
         }
-        $offs = EmployeeProfile::where('user_id', $user->id)->first()?->weeklyOffs() ?? [7];
+        $offs = $this->attendance->weeklyOffs(EmployeeProfile::with('shift')->where('user_id', $user->id)->first());
 
         return $this->attendance->workingDays($from, $to, $offs);
     }

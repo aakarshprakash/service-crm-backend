@@ -83,7 +83,7 @@ class MasterDataController extends Controller
                 ->toBase()->selectRaw('model_no, brand_id, MAX(id) as latest')->groupBy('model_no', 'brand_id')
                 ->orderByDesc('latest')->limit(500)->get(['model_no', 'brand_id'])
                 ->map(fn ($r) => ['model_no' => $r->model_no, 'brand_id' => $r->brand_id]),
-            'shifts' => Shift::where('is_active', true)->orderBy('start_time')->get(['id', 'name', 'start_time', 'end_time', 'grace_minutes', 'is_default']),
+            'shifts' => Shift::where('is_active', true)->orderBy('start_time')->get(['id', 'name', 'start_time', 'end_time', 'grace_minutes', 'weekly_offs', 'is_default']),
             // Charges with their usual amount, picked when billing a visit.
             'bill_heads' => BillHead::where('is_active', true)->orderBy('name')->get(['id', 'name', 'amount']),
             'photo_types' => $tenant->photoTypes(),
@@ -287,6 +287,9 @@ class MasterDataController extends Controller
                 // Same-day shifts for now: punches are counted per calendar date, so overnight hours wouldn't add up.
                 'end_time' => [$sometimes, 'date_format:H:i', 'after:start_time'],
                 'grace_minutes' => ['nullable', 'integer', 'min:0', 'max:120'],
+                // Days off, ISO weekdays (7 = Sunday). At least one working day.
+                'weekly_offs' => ['nullable', 'array', 'max:6'],
+                'weekly_offs.*' => ['integer', 'between:1,7', 'distinct'],
                 'is_default' => ['boolean'],
                 'is_active' => ['boolean'],
             ],

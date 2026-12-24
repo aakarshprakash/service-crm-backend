@@ -22,6 +22,7 @@ use Illuminate\Validation\ValidationException;
  *   per-day rate = gross ÷ calendar days in the month
  *   loss of pay (LOP) days = absent + unpaid leave + days before joining / after leaving
  *   net = gross + bonus − fixed deductions − LOP − other deductions − salary advance taken back
+ * The company's pay rules add lines of their own (late arrivals cut, overtime), worked out again on every recalculation.
  * The salary used is the one in force that month, so a later raise never changes it.
  * Weekly offs, holidays and paid leave are paid. Paying a run records one
  * "Salaries & wages" expense per payslip, so salaries show up in the books.
@@ -80,13 +81,14 @@ class PayrollService
         $old->except($users->modelKeys())->each->delete();
 
         foreach ($users as $user) {
-            $slip = $this->buildSlip($run, $user, $profiles[$user->id], $days[$user->id], $start->daysInMonth);
+            $slip = $this->buildSlip($run, $user, $profiles[$user->id], $days[$user->id], $start->daysInMonth, $tenant);
             $byHand = null;
             if ($was = $old->get($user->id)) {
                 $byHand = $was->advance_manual ? $was->advance_recovery : null;
                 // Frees the advance it had taken, so it can be planned again.
                 $was->recoveries()->delete();
-                $slip->setAdjustments($was->adjustmentLines());
+                // Lines typed by hand stay; lines from the pay rules are worked out again.
+                $slip->setAdjustments([...array_filter($was->adjustmentLines(), fn (array $l) => empty($l['rule'])), ...$slip->adjustmentLines()]);
                 $slip->fill(['note' => $was->note, 'lop_manual' => $was->lop_manual, 'advance_recovery' => 0] + ($was->lop_manual ? $this->lop($slip, $was->lop_days) : []));
                 $slip = $was->setRawAttributes(array_merge($was->getAttributes(), $slip->getAttributes()));
             }
@@ -192,7 +194,47 @@ class PayrollService
         return max(0, $slip->gross + $slip->bonus - ($slip->totalDeductions() - (int) $slip->advance_recovery));
     }
 
-    private function buildSlip(PayrollRun $run, User $user, EmployeeProfile $profile, array $days, int $daysInMonth): Payslip
+    /**
+     * Payslip lines from the company's pay rules: a cut for late arrivals, and overtime.
+     *
+     * @return list<array{name: string, type: string, amount: int, rule: string}>
+     */
+    private function ruleLines(Tenant $tenant, array $days, int $lateDays, int $gross, int $daysInMonth): array
+    {
+        $daily = $gross / $daysInMonth;
+        $lines = [];
+        $every = (int) $tenant->setting('attendance.late_count', 0);
+        if ($every > 0 && $lateDays >= $every) {
+            $cut = intdiv($lateDays, $every) * (float) $tenant->setting('attendance.late_cut_days', 0.5);
+            $lines[] = ['name' => "Late {$lateDays} days: ".rtrim(rtrim(number_format($cut, 1), '0'), '.').' day pay cut', 'type' => 'deduction', 'amount' => (int) round($daily * $cut), 'rule' => 'late'];
+        }
+        if ($tenant->setting('attendance.overtime_pay', false)) {
+            $after = (int) $tenant->setting('attendance.overtime_after', 30);
+            $rate = (float) $tenant->setting('attendance.overtime_rate', 1);
+            [$minutes, $amount] = [0, 0.0];
+            foreach ($days as $day) {
+                $extra = $day['extra_minutes'] ?? 0;
+                $shift = $day['shift'] ?? null;
+                if ($extra <= 0 || $extra < $after || ! $shift) {
+                    continue;
+                }
+                // Hourly rate = a day's pay over the shift's length.
+                $length = (strtotime($shift['end']) - strtotime($shift['start'])) / 60;
+                if ($length > 0) {
+                    $minutes += $extra;
+                    $amount += $daily / $length * $extra * $rate;
+                }
+            }
+            if ($amount >= 1) {
+                $label = intdiv($minutes, 60).'h '.str_pad((string) ($minutes % 60), 2, '0', STR_PAD_LEFT).'m'.($rate != 1 ? " at {$rate}×" : '');
+                $lines[] = ['name' => "Overtime {$label}", 'type' => 'earning', 'amount' => (int) round($amount), 'rule' => 'overtime'];
+            }
+        }
+
+        return $lines;
+    }
+
+    private function buildSlip(PayrollRun $run, User $user, EmployeeProfile $profile, array $days, int $daysInMonth, Tenant $tenant): Payslip
     {
         $s = $this->attendance->summarize($days);
         $lopDays = $s['absent'] + $s['unpaid_leave'] + $s['not_joined'];
@@ -220,6 +262,7 @@ class PayrollService
             'other_deduction' => 0,
             'net_pay' => 0,
         ]);
+        $slip->setAdjustments($this->ruleLines($tenant, $days, $s['late_days'], $gross, $daysInMonth));
         $slip->recalculate();
 
         return $slip;

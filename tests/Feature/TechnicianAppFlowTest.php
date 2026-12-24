@@ -426,6 +426,8 @@ class TechnicianAppFlowTest extends TestCase
         // The office sees the same trail and takes back what's unused.
         $this->forgetGuards()->actingAsUser($this->ctx['admin']);
         $this->getJson('/api/v1/inventory/technician-stock?technician_id='.$this->tech->id)->assertOk()->assertJsonPath('data.0.quantity', 1);
+        $this->getJson('/api/v1/inventory/technician-stock?item_id='.$item->id)->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.technician.name', $this->tech->name);
+        $this->getJson('/api/v1/inventory/technician-stock?item_id=999999')->assertOk()->assertJsonCount(0, 'data');
         $this->getJson('/api/v1/inventory/technician-moves?type=used')->assertOk()->assertJsonPath('data.0.job.crm_call_id', $job->crm_call_id);
         $back = ['technician_id' => $this->tech->id, 'item_id' => $item->id, 'branch_id' => $branch->id];
         $this->postJson('/api/v1/inventory/technician-stock/return', $back + ['quantity' => 5])->assertStatus(422);

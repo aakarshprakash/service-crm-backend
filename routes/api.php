@@ -446,10 +446,12 @@ Route::prefix('v1')->group(function () {
             Route::get('inventory/categories', [InventoryController::class, 'categories']);
             Route::get('inventory/items/{item}/availability', [InventoryController::class, 'availability'])->where('item', '[A-Za-z0-9._\-\/]+');
             Route::get('inventory/stock', [InventoryController::class, 'stock']);
+            Route::get('inventory/items/{id}', [InventoryController::class, 'showItem'])->whereNumber('id');
         });
         Route::middleware('can:inventory.manage')->group(function () {
             Route::post('inventory/items', [InventoryController::class, 'storeItem']);
             Route::patch('inventory/items/{id}', [InventoryController::class, 'updateItem'])->whereNumber('id');
+            Route::delete('inventory/items/{id}', [InventoryController::class, 'destroyItem'])->whereNumber('id');
             Route::get('inventory/items/template', [InventoryController::class, 'itemsTemplate'])->middleware('throttle:10,1');
             Route::post('inventory/items/import', [InventoryController::class, 'importItems'])->middleware('throttle:20,1');
             Route::post('inventory/stock-in', [InventoryController::class, 'stockIn']);
@@ -462,7 +464,8 @@ Route::prefix('v1')->group(function () {
             Route::get('inventory/transactions', [InventoryController::class, 'transactions']);
             Route::get('suppliers', [InventoryController::class, 'suppliers']);
             Route::post('suppliers', [InventoryController::class, 'storeSupplier']);
-            Route::patch('suppliers/{id}', [InventoryController::class, 'updateSupplier'])->whereNumber('id');
+            Route::get('suppliers/{id}', [InventoryController::class, 'showSupplier'])->whereNumber('id');
+            Route::patch('suppliers/{id}',[InventoryController::class, 'updateSupplier'])->whereNumber('id');
         });
 
         // Invoices & payments (§5.10)

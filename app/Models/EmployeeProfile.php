@@ -46,9 +46,10 @@ class EmployeeProfile extends Model
     }
 
     /** ISO weekdays off (7 = Sunday). Defaults to Sunday. */
-    public function weeklyOffs(): array
+    /** Days off (ISO weekdays, 7 = Sunday): this person's own if set, else their shift's, else Sunday. */
+    public function weeklyOffs(?Shift $shift = null): array
     {
-        return array_map('intval', $this->weekly_offs ?? [7]);
+        return array_map('intval', $this->weekly_offs ?? $shift?->weekly_offs ?? [7]);
     }
 
     /** @return array{earnings: list<array{name: string, amount: int}>, deductions: list<array{name: string, amount: int}>} */

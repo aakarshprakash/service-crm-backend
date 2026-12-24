@@ -138,6 +138,13 @@ class SettingsController extends Controller
             'attendance.geofence_technicians' => ['sometimes', 'boolean'],
             'attendance.require_location' => ['sometimes', 'boolean'],
             'attendance.auto_punch_out_at' => ['nullable', 'date_format:H:i'],
+            'attendance.late_count' => ['sometimes', 'integer', 'min:0', 'max:31'],
+            'attendance.late_cut_days' => ['sometimes', 'numeric', Rule::in([0.5, 1])],
+            'attendance.half_day_below' => ['nullable', 'numeric', 'min:0.5', 'max:23.5'],
+            'attendance.absent_below' => ['nullable', 'numeric', 'min:0.5', 'max:23.5'],
+            'attendance.overtime_pay' => ['sometimes', 'boolean'],
+            'attendance.overtime_rate' => ['sometimes', 'numeric', Rule::in([1, 1.5, 2])],
+            'attendance.overtime_after' => ['sometimes', 'integer', 'min:0', 'max:240'],
             'gst' => ['sometimes', 'array'],
             'gst.service_sac' => ['sometimes', 'string', 'regex:/^[0-9]{4,8}$/'],
             'gst.service_rate' => ['sometimes', 'numeric', Rule::in([0, 5, 12, 18, 28])],
@@ -178,6 +185,10 @@ class SettingsController extends Controller
         $merged['photo_labels'] = array_merge($tenant->setting('photo_labels', []), array_column($tenant->photoTypes(), 'label', 'key'), array_column($merged['photo_types'], 'label', 'key'));
         if ($merged['jobs']['age_warning'] >= $merged['jobs']['age_old']) {
             throw ValidationException::withMessages(['jobs.age_old' => 'Orange must start later than amber.']);
+        }
+        [$half, $absent] = [$merged['attendance']['half_day_below'], $merged['attendance']['absent_below']];
+        if ($half !== null && $absent !== null && $absent >= $half) {
+            throw ValidationException::withMessages(['attendance.absent_below' => 'Absent must be fewer hours than half day.']);
         }
         if ($merged['jobs']['age_old'] >= $merged['jobs']['age_critical']) {
             throw ValidationException::withMessages(['jobs.age_critical' => 'Red must start later than orange.']);

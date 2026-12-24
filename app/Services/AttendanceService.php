@@ -25,8 +25,9 @@ use Illuminate\Validation\ValidationException;
  * Day status, first match wins: future · not joined / left · manual adjustment ·
  * approved leave · punched (present) · holiday · weekly off · absent.
  *
- * Shifts add late arrival, early leaving and extra time to a day. They only flag: a late day
- * is still a day present, so payroll is unaffected.
+ * Shifts add late arrival, early leaving and extra time to a day. A late day is still a day present;
+ * the company's pay rules (settings attendance.*) can turn a short day into a half day or absent here,
+ * and PayrollService turns late days and extra time into pay cuts and overtime.
  */
 class AttendanceService
 {
@@ -106,6 +107,14 @@ class AttendanceService
         return $default === false ? $this->defaultShift() : $default;
     }
 
+    /** Someone's days off: their own if set, else their shift's (own or the company default), else Sunday. */
+    public function weeklyOffs(?EmployeeProfile $profile, Shift|false|null $shift = false): array
+    {
+        $shift = $shift === false ? $this->shiftFor($profile) : $shift;
+
+        return $profile ? $profile->weeklyOffs($shift) : array_map('intval', $shift?->weekly_offs ?? [7]);
+    }
+
     private function defaultShift(): ?Shift
     {
         return Shift::where('is_default', true)->where('is_active', true)->first();
@@ -163,15 +172,17 @@ class AttendanceService
             ->mapWithKeys(fn ($name, $date) => [substr((string) $date, 0, 10) => $name]);
         $profiles = EmployeeProfile::with('shift')->whereIn('user_id', $ids)->get()->keyBy('user_id');
         $defaultShift = $this->defaultShift();
+        $halfBelow = $tenant->setting('attendance.half_day_below');
+        $absentBelow = $tenant->setting('attendance.absent_below');
 
         $out = [];
         foreach ($users as $user) {
             $profile = $profiles[$user->id] ?? null;
-            $offs = $profile?->weeklyOffs() ?? [7];
+            $currentShift = $this->shiftFor($profile, $defaultShift);
+            $offs = $this->weeklyOffs($profile, $currentShift);
             $joined = $profile?->date_of_joining?->toDateString();
             $left = $profile?->date_of_leaving?->toDateString();
             $userLeaves = $leaves[$user->id] ?? collect();
-            $currentShift = $this->shiftFor($profile, $defaultShift);
 
             foreach (CarbonPeriod::create($from, $to) as $day) {
                 $d = $day->format('Y-m-d');
@@ -192,6 +203,10 @@ class AttendanceService
                 };
                 // Only a normal working day is judged against the shift.
                 $working = $adj === null && $leave === null && ! isset($holidays[$d]) && ! in_array($day->isoWeekday(), $offs, true);
+                // Short-day rule: only a finished day. Today may go on, and a missing punch out is not a short day.
+                $short = $status === 'present' && $working && $d !== $today && $dayPunches->last()->type === 'out'
+                    ? $this->shortDay($minutes, $halfBelow, $absentBelow) : null;
+                $status = $short ?? $status;
                 [$late, $early, $extra] = $this->timing($dayPunches, $d, $tz, $minutes, $working);
                 $shiftPunch = $dayPunches->first(fn (PunchLog $p) => $p->shift_start !== null);
 
@@ -213,11 +228,22 @@ class AttendanceService
                     'holiday' => $holidays[$d] ?? null,
                     'adjusted' => $adj !== null,
                     'note' => $adj?->note,
+                    'short_day' => $short !== null,
                 ];
             }
         }
 
         return $out;
+    }
+
+    /** 'absent' / 'half_day' when fewer hours were worked than the company's rule allows, else null. */
+    private function shortDay(int $minutes, mixed $halfBelow, mixed $absentBelow): ?string
+    {
+        return match (true) {
+            $absentBelow !== null && $minutes < $absentBelow * 60 => 'absent',
+            $halfBelow !== null && $minutes < $halfBelow * 60 => 'half_day',
+            default => null,
+        };
     }
 
     /**

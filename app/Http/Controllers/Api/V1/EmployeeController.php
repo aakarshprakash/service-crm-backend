@@ -78,7 +78,7 @@ class EmployeeController extends Controller
     private function detail(User $user): array
     {
         $profile = EmployeeProfile::with('shift:id,name')->where('user_id', $user->id)->first();
-        $view = $profile ?? new EmployeeProfile(['user_id' => $user->id, 'monthly_salary' => 0, 'weekly_offs' => [7]]);
+        $view = $profile ?? new EmployeeProfile(['user_id' => $user->id, 'monthly_salary' => 0]);
         $view->stage ??= 'active';
 
         return [
@@ -160,9 +160,6 @@ class EmployeeController extends Controller
             $salary = ['basic_salary' => null, 'monthly_salary' => $data['monthly_salary'], 'components' => $data['components'] ?? null];
         }
         unset($data['monthly_salary'], $data['components']);
-        if (array_key_exists('weekly_offs', $data)) {
-            $data['weekly_offs'] ??= [7];
-        }
         $profile = $this->employees->profile($user);
         // Forms from before stages existed set the last day directly.
         if (array_key_exists('date_of_leaving', $data)) {
