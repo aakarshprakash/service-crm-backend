@@ -3,9 +3,11 @@
 namespace App\Services;
 
 use App\Models\Expense;
+use App\Models\ExpenseClaim;
 use App\Models\Income;
 use App\Models\Invoice;
 use App\Models\Payment;
+use App\Models\WalletEntry;
 use Carbon\CarbonImmutable;
 use Carbon\CarbonPeriod;
 
@@ -139,7 +141,8 @@ class BooksService
     }
 
     /**
-     * Every rupee in and out, oldest first.
+     * Every rupee in and out, oldest first. Office wallet money counts as paid when it is given to the technician, so
+     * an expense they later pay from the wallet shows only the part the wallet didn't cover.
      *
      * @return list<array{at: string, kind: string, ref: ?string, party: ?string, details: ?string, method: string, in: int, out: int}>
      */
@@ -165,18 +168,39 @@ class BooksService
                 'out' => 0,
             ]);
 
-        $out = Expense::query()->whereBetween('expense_date', [$from, $to])
+        $expenses = Expense::query()->whereBetween('expense_date', [$from, $to])
             ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))
-            ->with('category:id,name')->orderBy('expense_date')->orderBy('id')->get()
-            ->map(fn (Expense $e) => [
+            ->with('category:id,name')->orderBy('expense_date')->orderBy('id')->get();
+        // What a technician's office wallet paid of a claim: that money went out when it was put in the wallet.
+        $fromWallet = ExpenseClaim::whereIn('expense_id', $expenses->pluck('id'))->where('wallet_amount', '>', 0)->pluck('wallet_amount', 'expense_id');
+        $out = $expenses->map(function (Expense $e) use ($fromWallet) {
+            $wallet = min((int) $e->amount, (int) ($fromWallet[$e->id] ?? 0));
+
+            return [
                 'at' => $e->expense_date->format('Y-m-d').' 00:00',
                 'kind' => 'Expense',
                 'ref' => $e->reference_no,
                 'party' => $e->paid_to,
-                'details' => trim(($e->category?->name ?? 'Uncategorised').($e->description ? ' — '.$e->description : '')),
+                'details' => trim(($e->category?->name ?? 'Uncategorised').($e->description ? ' — '.$e->description : '').($wallet ? ' (rest paid from office wallet)' : '')),
                 'method' => $e->payment_method,
                 'in' => 0,
-                'out' => (int) $e->amount,
+                'out' => (int) $e->amount - $wallet,
+            ];
+        })->filter(fn (array $row) => $row['out'] > 0);
+
+        // Money put in a technician's office wallet is paid out that day; money they give back comes in.
+        $wallet = WalletEntry::query()->whereBetween('entry_date', [$from, $to])
+            ->when($branchId, fn ($q) => $q->whereHas('technician', fn ($t) => $t->where('branch_id', $branchId)))
+            ->with('technician:id,name')->orderBy('entry_date')->orderBy('id')->get()
+            ->map(fn (WalletEntry $w) => [
+                'at' => $w->entry_date->format('Y-m-d').' 00:00',
+                'kind' => $w->isTopup() ? 'Wallet money given' : 'Wallet money returned',
+                'ref' => $w->reference_no,
+                'party' => $w->technician?->name,
+                'details' => $w->note,
+                'method' => $w->method,
+                'in' => $w->isTopup() ? 0 : $w->amount,
+                'out' => $w->isTopup() ? $w->amount : 0,
             ]);
 
         $manual = Income::query()->whereBetween('income_date', [$from, $to])
@@ -193,6 +217,6 @@ class BooksService
                 'out' => 0,
             ]);
 
-        return $in->concat($manual)->concat($out)->sortBy('at')->values()->all();
+        return $in->concat($manual)->concat($out)->concat($wallet)->sortBy('at')->values()->all();
     }
 }
