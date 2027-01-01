@@ -13,6 +13,7 @@ use App\Models\OfficeDayClose;
 use App\Models\Payment;
 use App\Models\Tenant;
 use App\Models\WalletEntry;
+use App\Support\BookYears;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -22,7 +23,7 @@ use Illuminate\Support\Facades\DB;
  *  - Cash book: cash receipts, cash expenses and contra transfers.
  *  - Bank book: UPI / cheque / bank transfer / online receipts, non-cash expenses and transfers.
  *  - Receivables with aging, a period overview and a profit & loss statement.
- * Opening balances live in the tenant settings under `books.*`.
+ * Opening balances live in the tenant settings under `books.*` (see BookYears: starting new books keeps the earlier ones).
  */
 class LedgerService
 {
@@ -36,7 +37,7 @@ class LedgerService
         return $book === 'cash' ? ['cash'] : ['upi', 'cheque', 'bank_transfer', 'online'];
     }
 
-    /** @return array{date: ?string, cash: int, bank: int} */
+    /** The newest opening balances. @return array{date: ?string, cash: int, bank: int} */
     public function opening(Tenant $tenant): array
     {
         return [
@@ -53,8 +54,7 @@ class LedgerService
      */
     public function ledger(Tenant $tenant, string $book, string $from, string $to): array
     {
-        $tz = $tenant->timezone;
-        $opening = $this->opening($tenant);
+        $opening = BookYears::openingFor($tenant, $from);
         $since = $opening['date'];
 
         // Balance brought forward = opening balance + every movement after the opening date and before `from`.
@@ -66,6 +66,9 @@ class LedgerService
 
         $start = $since && $since > $from ? $since : $from;
         $entries = $start <= $to ? $this->movements($tenant, $book, $start, $to) : collect();
+        foreach (BookYears::restarts($tenant, $start, $to) as $new) {
+            $entries = $this->withRestart($entries, $new, $book, $carried);
+        }
         $balance = $carried;
         $rows = $entries->map(function (array $e) use (&$balance) {
             $balance += $e['in'] - $e['out'];
@@ -82,13 +85,27 @@ class LedgerService
         ];
     }
 
+    /** New books started inside the period: an entry that takes the balance to the new opening figure. */
+    private function withRestart(Collection $entries, array $new, string $book, int $carried): Collection
+    {
+        [$old, $later] = $entries->partition(fn (array $e) => substr($e['at'], 0, 10) < $new['date']);
+        $change = $new[$book] - ($carried + $this->net($old));
+        $entry = [
+            'at' => $new['date'].' 00:00', 'type' => 'adjustment', 'ref' => null, 'particulars' => 'New books started: opening balance',
+            'method' => '', 'link' => ['opening' => true], 'in' => max(0, $change), 'out' => max(0, -$change),
+        ];
+
+        return $old->concat($change ? [$entry] : [])->concat($later)->values();
+    }
+
     /** Current balance of a book (as of today, company timezone). */
     public function balance(Tenant $tenant, string $book): int
     {
         $today = CarbonImmutable::now($tenant->timezone)->toDateString();
-        $since = $this->opening($tenant)['date'] ?? '2000-01-01';
+        $opening = BookYears::openingFor($tenant, $today);
+        $since = $opening['date'] ?? '2000-01-01';
 
-        return $this->opening($tenant)[$book] + ($since <= $today ? $this->netBetween($tenant, $book, $since, $today) : 0);
+        return $opening[$book] + ($since <= $today ? $this->netBetween($tenant, $book, $since, $today) : 0);
     }
 
     /**
@@ -315,7 +332,7 @@ class LedgerService
     public function register(Tenant $tenant, string $from, string $to): array
     {
         $tz = $tenant->timezone;
-        $since = $this->opening($tenant)['date'];
+        $since = BookYears::openingFor($tenant, $from)['date'];
         $balance = [
             'cash' => $this->ledger($tenant, 'cash', $from, $from)['opening'],
             'bank' => $this->ledger($tenant, 'bank', $from, $from)['opening'],
@@ -327,6 +344,7 @@ class LedgerService
         }
         // Entries before the opening date are already inside the opening balances.
         $start = $since && $since > $from ? $since : $from;
+        $restarts = array_column(BookYears::restarts($tenant, $start, $to), null, 'date');
         $book = fn (string $method) => $method === 'cash' ? 'cash' : 'bank';
 
         $receipts = collect();
@@ -445,6 +463,10 @@ class LedgerService
 
         foreach (\Carbon\CarbonPeriod::create($from, $to) as $day) {
             $d = $day->format('Y-m-d');
+            // New books start with their own opening balances, whatever the day before closed at.
+            if ($new = $restarts[$d] ?? null) {
+                $balance = ['cash' => $new['cash'], 'bank' => $new['bank']];
+            }
             $dayOpening = $balance;
 
             $in = collect($receipts[$d] ?? [])->groupBy('group')

@@ -334,6 +334,7 @@ Route::prefix('v1')->group(function () {
         });
         Route::middleware('can:accounts.view')->group(function () {
             Route::get('books/summary', [BooksController::class, 'summary']);
+            Route::get('books/years', [BooksController::class, 'years']);
             Route::get('books/day-book', [BooksController::class, 'dayBook']);
             Route::get('books/overview', [BooksController::class, 'overview']);
             Route::get('books/ledger', [BooksController::class, 'ledger']);
@@ -347,6 +348,8 @@ Route::prefix('v1')->group(function () {
         });
         Route::middleware('can:expenses.manage')->group(function () {
             Route::put('books/opening', [BooksController::class, 'updateOpening']);
+            Route::delete('books/opening', [BooksController::class, 'undoOpening']);
+            Route::put('books/years', [BooksController::class, 'updateYear']);
             Route::post('books/transfers', [BooksController::class, 'storeTransfer']);
             Route::delete('books/transfers/{id}', [BooksController::class, 'destroyTransfer'])->whereNumber('id');
         });

@@ -12,11 +12,13 @@ use App\Services\GeneralLedgerService;
 use App\Services\LedgerService;
 use App\Services\OfficeDayCloseService;
 use App\Services\WalletService;
+use App\Support\BookYears;
 use App\Support\TenantContext;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 /** Mini accounts: income vs expenses and a day book (all money in and out). */
 class BooksController extends Controller
@@ -117,7 +119,7 @@ class BooksController extends Controller
     /** One ledger account, entry by entry, with the running balance. */
     public function accountLedger(Request $request, GeneralLedgerService $gl): JsonResponse
     {
-        $request->validate(['account' => ['required', 'string', 'max:40', 'regex:/^(cash|bank|debtors|gst|capital|sales_job|sales_walkin|cash_diff|income:\d+|expense:\d+|customer:\d+)$/']],
+        $request->validate(['account' => ['required', 'string', 'max:40', 'regex:/^(cash|bank|debtors|gst|capital|retained|sales_job|sales_walkin|cash_diff|income:\d+|expense:\d+|customer:\d+)$/']],
             ['account.regex' => 'Choose an account from the list.']);
         [$from, $to] = $this->period($request);
         $code = (string) $request->input('account');
@@ -151,26 +153,76 @@ class BooksController extends Controller
         return $this->ok($ledger->profitLoss(app(TenantContext::class)->tenant(), $from, $to, $branch));
     }
 
-    /** Opening cash & bank balances the books start from. */
+    /** The financial years to choose from, the month they start in, and the opening balances (newest last). */
+    public function years(): JsonResponse
+    {
+        $tenant = app(TenantContext::class)->tenant();
+
+        return $this->ok(['start_month' => BookYears::startMonth($tenant), 'years' => BookYears::years($tenant), 'openings' => BookYears::openings($tenant)]);
+    }
+
+    /** The month the company's financial year starts in. It only changes how reports are split, never an entry. */
+    public function updateYear(Request $request): JsonResponse
+    {
+        $data = $request->validate(['start_month' => ['required', 'integer', 'between:1,12']]);
+        $this->saveBooks(['fy_start_month' => $data['start_month']]);
+
+        return $this->years();
+    }
+
+    /**
+     * Opening cash & bank balances the books start from. `start_new` begins new books on a later date and keeps the
+     * earlier ones, so the time before it can still be viewed; without it the current opening balances are corrected.
+     */
     public function updateOpening(Request $request): JsonResponse
     {
         $data = $request->validate([
             'date' => ['required', 'date_format:Y-m-d'],
             'cash' => ['required', 'integer', 'min:-10000000000', 'max:10000000000'],
             'bank' => ['required', 'integer', 'min:-10000000000', 'max:10000000000'],
+            'start_new' => ['sometimes', 'boolean'],
         ]);
         $tenant = app(TenantContext::class)->tenant();
+        $openings = BookYears::openings($tenant);
+        $current = array_pop($openings);
+        $startNew = $current && ($data['start_new'] ?? false);
         // Moving the opening balances rewrites every closed day's figures.
         $days = app(OfficeDayCloseService::class);
         $days->assertOpen($data['date'], 'date');
-        if ($old = $tenant->setting('books.opening_date')) {
-            $days->assertOpen($old, 'date');
+        if ($current && ! $startNew) {
+            $days->assertOpen($current['date'], 'date');
         }
-        $settings = $tenant->mergedSettings();
-        $settings['books'] =['opening_date' => $data['date'], 'opening_cash' => $data['cash'], 'opening_bank' => $data['bank']];
-        $tenant->update(['settings' => $settings]);
+        if ($startNew) {
+            $openings[] = $current;
+        }
+        $last = end($openings);
+        if ($last && $data['date'] <= $last['date']) {
+            throw ValidationException::withMessages(['date' => 'Choose a date after '.CarbonImmutable::parse($last['date'])->format('j M Y').', when the earlier books start.']);
+        }
+        $this->saveBooks(['opening_date' => $data['date'], 'opening_cash' => $data['cash'], 'opening_bank' => $data['bank'], 'previous' => $openings]);
 
-        return $this->ok($data, 'Opening balances saved.');
+        return $this->ok(['date' => $data['date'], 'cash' => $data['cash'], 'bank' => $data['bank']], $startNew ? 'New books started. The earlier ones are kept.' : 'Opening balances saved.');
+    }
+
+    /** Undo the last "start new books": the earlier opening balances carry on, as if it never happened. */
+    public function undoOpening(): JsonResponse
+    {
+        $openings = BookYears::openings(app(TenantContext::class)->tenant());
+        abort_if(count($openings) < 2, 422, 'There are no earlier books to go back to.');
+        $undone = array_pop($openings);
+        app(OfficeDayCloseService::class)->assertOpen($undone['date'], 'date');
+        $back = array_pop($openings);
+        $this->saveBooks(['opening_date' => $back['date'], 'opening_cash' => $back['cash'], 'opening_bank' => $back['bank'], 'previous' => $openings]);
+
+        return $this->ok($back, 'The earlier books carry on.');
+    }
+
+    private function saveBooks(array $changes): void
+    {
+        $tenant = app(TenantContext::class)->tenant();
+        $settings = $tenant->mergedSettings();
+        $settings['books'] = array_merge($settings['books'] ?? [], $changes);
+        $tenant->update(['settings' => $settings]);
     }
 
     public function transfers(Request $request): JsonResponse
