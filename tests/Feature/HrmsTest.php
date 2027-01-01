@@ -77,10 +77,9 @@ class HrmsTest extends TestCase
 
     private function paidAdvance(int $amount, int $months): int
     {
-        $id = $this->as($this->hr)->postJson('/api/v1/hr/salary-advances', ['user_id' => $this->tech->id, 'amount' => $amount, 'months' => $months, 'recover_from' => $this->month])->assertCreated()->json('data.id');
-        $this->postJson("/api/v1/hr/salary-advances/$id/pay", ['payment_method' => 'cash', 'paid_on' => $this->today()])->assertOk();
-
-        return $id;
+        // Entered by the office: paid at once.
+        return $this->as($this->hr)->postJson('/api/v1/hr/salary-advances', ['user_id' => $this->tech->id, 'amount' => $amount, 'months' => $months, 'recover_from' => $this->month])
+            ->assertCreated()->assertJsonPath('data.status', 'paid')->json('data.id');
     }
 
     public function test_salary_is_basic_plus_allowances_and_percentages_are_worked_out(): void
@@ -144,12 +143,19 @@ class HrmsTest extends TestCase
 
         $this->as($this->hr)->postJson("/api/v1/hr/salary-advances/$id/pay", ['payment_method' => 'cash', 'paid_on' => $this->today()])->assertStatus(422); // not approved
         $this->patchJson("/api/v1/hr/salary-advances/$id", ['status' => 'rejected'])->assertStatus(422); // needs a reason
-        $this->patchJson("/api/v1/hr/salary-advances/$id", ['status' => 'approved', 'amount' => 400000, 'months' => 2, 'recover_from' => $this->month])->assertOk()->assertJsonPath('data.monthly_amount', 200000);
-        $this->postJson("/api/v1/hr/salary-advances/$id/pay", ['payment_method' => 'cash', 'paid_on' => $this->today()])->assertOk();
+        // Approving hands the money over: it is paid, today, by the method chosen.
+        $this->patchJson("/api/v1/hr/salary-advances/$id", ['status' => 'approved', 'amount' => 400000, 'months' => 2, 'recover_from' => $this->month, 'payment_method' => 'upi', 'reference_no' => 'UPI-7'])
+            ->assertOk()->assertJsonPath('data.monthly_amount', 200000)->assertJsonPath('data.status', 'paid')->assertJsonPath('data.paid_on', $this->today())->assertJsonPath('data.payment_method', 'upi');
+        $this->postJson("/api/v1/hr/salary-advances/$id/pay", ['payment_method' => 'cash', 'paid_on' => $this->today()])->assertStatus(422); // already paid
 
         // In the books, but not job money: the technician hands over nothing less.
         $expense = $this->inTenant($this->tenant, fn () => Expense::where('user_id', $this->tech->id)->firstOrFail());
         $this->assertSame(400000, $expense->amount);
+        $this->assertSame([$this->today(), 'upi', 'UPI-7'], [$expense->expense_date->toDateString(), $expense->payment_method, $expense->reference_no]);
+        // And in the daily register on the day it was approved.
+        $register = $this->as($this->admin)->getJson('/api/v1/books/register?from='.$this->today().'&to='.$this->today())->assertOk()->json('data.days.0');
+        $this->assertSame(400000, $register['totals']['bank_out']);
+        $this->as($this->hr);
         $this->assertSame(0, $this->inTenant($this->tenant, fn () => app(CashCloseService::class)->cashInHand($this->tech->fresh())));
         $this->as($this->admin)->deleteJson("/api/v1/expenses/{$expense->id}")->assertStatus(422);
 
@@ -196,7 +202,25 @@ class HrmsTest extends TestCase
         $own = $this->as($this->hr)->postJson('/api/v1/my/salary-advances', ['amount' => 100000, 'reason' => 'Rent'])->assertCreated()->json('data.id');
         $approve = ['status' => 'approved', 'amount' => 100000, 'months' => 1, 'recover_from' => $this->month];
         $this->patchJson("/api/v1/hr/salary-advances/$own", $approve)->assertStatus(422);
-        $this->as($this->admin)->patchJson("/api/v1/hr/salary-advances/$own", $approve)->assertOk();
+        // An app from before this change sends no method: paid in cash.
+        $this->as($this->admin)->patchJson("/api/v1/hr/salary-advances/$own", $approve)->assertOk()->assertJsonPath('data.status', 'paid')->assertJsonPath('data.payment_method', 'cash');
+    }
+
+    /** Approved before approving paid at once: the data step pays each in cash on the day it was approved. */
+    public function test_advances_approved_but_never_paid_are_paid_on_their_approval_day(): void
+    {
+        $old = $this->inTenant($this->tenant, fn () => \App\Models\SalaryAdvance::create([
+            'user_id' => $this->tech->id, 'requested_amount' => 300000, 'amount' => 300000, 'months' => 1, 'monthly_amount' => 300000,
+            'recover_from' => $this->month, 'status' => 'approved', 'requested_by' => $this->tech->id, 'decided_by' => $this->hr->id, 'decided_at' => now()->subDays(3),
+        ]));
+        $migration = require database_path('migrations/2027_01_01_000100_pay_approved_salary_advances.php');
+        $migration->up();
+        $migration->up(); // runs once per advance
+
+        $old->refresh();
+        $day = now($this->tenant->timezone)->subDays(3)->toDateString();
+        $this->assertSame(['paid', $day, 'cash'], [$old->status, $old->paid_on->toDateString(), $old->payment_method]);
+        $this->assertSame([[$day, 300000]], $this->inTenant($this->tenant, fn () => Expense::where('user_id', $this->tech->id)->get()->map(fn ($e) => [$e->expense_date->toDateString(), $e->amount])->all()));
     }
 
     public function test_payslip_adjustments_stay_when_the_draft_is_worked_out_again(): void

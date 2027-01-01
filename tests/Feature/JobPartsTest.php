@@ -50,6 +50,25 @@ class JobPartsTest extends TestCase
         $this->assertContains('Part added: PCB', array_column($job['status_history'], 'remarks'));
     }
 
+    public function test_a_job_is_found_by_the_part_code_of_a_part_ordered_for_it(): void
+    {
+        $other = $this->makeJob($this->tenant, $this->makeCustomer($this->tenant), $this->tech);
+        $this->actingAsUser($this->admin);
+        $id = $this->postJson("/api/v1/jobs/{$this->job->id}/parts", ['part_name' => 'PCB', 'part_code' => ' LW-PCB/1200 '])->assertCreated()
+            ->assertJsonPath('data.part_code', 'LW-PCB/1200')->json('data.id');
+        $this->postJson("/api/v1/jobs/{$other->id}/parts", ['part_name' => 'Fan motor', 'part_code' => 'FM-88'])->assertCreated();
+
+        // Any part of the code, with or without its separators, in the office's list and the technician's app.
+        foreach (['LW-PCB/1200', 'pcb/12', 'LWPCB1200'] as $term) {
+            $this->assertSame([$this->job->id], array_column($this->getJson('/api/v1/jobs?search='.urlencode($term))->assertOk()->json('data'), 'id'), $term);
+        }
+        $this->assertSame([$this->job->id], array_column($this->actingAsUser($this->tech)->getJson('/api/v1/jobs?search=LWPCB')->assertOk()->json('data'), 'id'));
+
+        // An app that doesn't send the code (older Manager app) keeps it; an empty one clears it.
+        $this->actingAsUser($this->admin)->patchJson("/api/v1/jobs/{$this->job->id}/parts/{$id}", ['part_name' => 'PCB board'])->assertOk()->assertJsonPath('data.part_code', 'LW-PCB/1200');
+        $this->patchJson("/api/v1/jobs/{$this->job->id}/parts/{$id}", ['part_name' => 'PCB board', 'part_code' => ''])->assertOk()->assertJsonPath('data.part_code', null);
+    }
+
     public function test_ordering_then_receiving_tells_the_technician_and_office_but_leaves_the_job_waiting(): void
     {
         $keeper = $this->makeUser($this->tenant, Role::StoreKeeper);

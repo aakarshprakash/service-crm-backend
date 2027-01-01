@@ -52,9 +52,12 @@ class CashCloseController extends Controller
     public function index(Request $request): JsonResponse
     {
         $user = $request->user();
+        // status=today: today's handovers, and any from earlier days still waiting to be checked.
+        $today = $request->input('status') === 'today' ? now(app(TenantContext::class)->tenant()->timezone)->toDateString() : null;
         $closes = CashClose::with(['technician:id,name', 'branch:id,name', 'verifier:id,name'])
             ->when($user->isTechnician(), fn ($q) => $q->where('technician_id', $user->id))
-            ->when($request->filled('status'), fn ($q) => $q->whereIn('status', explode(',', $request->string('status'))))
+            ->when($today, fn ($q) => $q->where(fn ($w) => $w->whereDate('close_date', $today)->orWhere('status', 'submitted')))
+            ->when($request->filled('status') && ! $today, fn ($q) => $q->whereIn('status', explode(',', $request->string('status'))))
             ->when($request->filled('branch_id'), fn ($q) => $q->where('branch_id', $request->integer('branch_id')))
             ->when($request->filled('technician_id'), fn ($q) => $q->where('technician_id', $request->integer('technician_id')))
             ->when($request->filled('from'), fn ($q) => $q->whereDate('close_date', '>=', $request->date('from')))

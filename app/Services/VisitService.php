@@ -482,6 +482,12 @@ class VisitService
                 throw ValidationException::withMessages(['signature' => 'Take the customer\'s signature before completing the visit.']);
             }
 
+            // The office hears in the technician's own words why the job is left pending.
+            if ($status === 'pending' && Tenant::cached($visit->tenant_id)->setting('jobs.require_voice_on_pending', false)
+                && ! JobVoiceNote::where('job_visit_id', $visit->id)->exists()) {
+                throw ValidationException::withMessages(['voice' => 'Record a voice note saying why the job is pending.']);
+            }
+
             $end = now();
             $visit->fill([
                 'status' => $status,

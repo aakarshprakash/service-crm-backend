@@ -46,7 +46,12 @@ class SalaryAdvanceService
         });
     }
 
-    /** @param  array{amount: int, months: int, recover_from: string, note?: ?string}  $data */
+    /**
+     * Approving hands the money over: the advance is approved and paid in one step, on the day it is approved, so it
+     * shows in the daily register that day.
+     *
+     * @param  array{amount: int, months: int, recover_from: string, note?: ?string, payment_method: string, paid_on: string, reference_no?: ?string}  $data
+     */
     public function approve(SalaryAdvance $advance, array $data, User $by): SalaryAdvance
     {
         $advance = DB::transaction(function () use ($advance, $data, $by) {
@@ -56,10 +61,11 @@ class SalaryAdvanceService
                 'status' => 'approved', 'amount' => $data['amount'], 'months' => $data['months'], 'monthly_amount' => self::installment($data['amount'], $data['months']),
                 'recover_from' => $data['recover_from'], 'decided_by' => $by->id, 'decided_at' => now(), 'decision_note' => $data['note'] ?? null,
             ]);
+            $this->book($advance, $data, $by);
 
             return $advance;
         });
-        $this->tell($advance, 'Salary advance approved', "Your salary advance of {$this->money($advance, $advance->amount)} is approved.".($advance->amount !== $advance->requested_amount ? " You asked for {$this->money($advance, $advance->requested_amount)}." : ''));
+        $this->tell($advance, 'Salary advance approved and paid', "Your salary advance of {$this->money($advance, $advance->amount)} is approved and paid.".($advance->amount !== $advance->requested_amount ? " You asked for {$this->money($advance, $advance->requested_amount)}." : '').' '.$this->recoveryNote($advance));
 
         return $advance;
     }
@@ -90,9 +96,9 @@ class SalaryAdvanceService
     }
 
     /**
-     * Entered by the office: no request to decide.
+     * Entered by the office: no request to decide, and the money is given now.
      *
-     * @param  array{amount: int, months: int, recover_from: string, reason?: ?string}  $data
+     * @param  array{amount: int, months: int, recover_from: string, reason?: ?string, payment_method: string, paid_on: string, reference_no?: ?string}  $data
      */
     public function create(User $employee, array $data, User $by): SalaryAdvance
     {
@@ -100,34 +106,60 @@ class SalaryAdvanceService
             throw ValidationException::withMessages(['user_id' => 'Someone else must enter your own advance. You can ask for one under My HR.']);
         }
 
-        return SalaryAdvance::create([
-            'user_id' => $employee->id, 'requested_amount' => $data['amount'], 'amount' => $data['amount'], 'reason' => $data['reason'] ?? null,
-            'months' => $data['months'], 'monthly_amount' => self::installment($data['amount'], $data['months']), 'recover_from' => $data['recover_from'],
-            'status' => 'approved', 'requested_by' => $by->id, 'decided_by' => $by->id, 'decided_at' => now(),
-        ]);
+        return DB::transaction(function () use ($employee, $data, $by) {
+            $advance = SalaryAdvance::create([
+                'user_id' => $employee->id, 'requested_amount' => $data['amount'], 'amount' => $data['amount'], 'reason' => $data['reason'] ?? null,
+                'months' => $data['months'], 'monthly_amount' => self::installment($data['amount'], $data['months']), 'recover_from' => $data['recover_from'],
+                'status' => 'approved', 'requested_by' => $by->id, 'decided_by' => $by->id, 'decided_at' => now(),
+            ]);
+            $this->book($advance, $data, $by);
+
+            return $advance;
+        });
     }
 
-    /** @param  array{payment_method: string, paid_on: string, reference_no?: ?string}  $data */
+    /**
+     * Pay an advance that was approved without being paid (before approving paid it at once, or after a payment was
+     * undone).
+     *
+     * @param  array{payment_method: string, paid_on: string, reference_no?: ?string}  $data
+     */
     public function pay(SalaryAdvance $advance, array $data, User $by): SalaryAdvance
     {
         $advance = DB::transaction(function () use ($advance, $data, $by) {
             $advance = $this->locked($advance, ['approved'], $advance->status === 'requested' ? 'Approve the request first.' : 'This advance is already paid or closed.');
             $this->assertNotOwn($advance, $by);
-            $employee = User::findOrFail($advance->user_id);
-            $expense = new Expense([
-                'expense_date' => $data['paid_on'], 'expense_category_id' => ExpenseCategory::firstOrCreate(['name' => 'Salary advance'], ['is_active' => true])->id,
-                'amount' => $advance->amount, 'payment_method' => $data['payment_method'], 'paid_to' => $employee->name, 'reference_no' => $data['reference_no'] ?? null,
-                'description' => 'Salary advance', 'branch_id' => $employee->branch_id, 'user_id' => $employee->id, 'created_by' => $by->id,
-            ]);
-            // Their own salary, not job money: it must not come off what a technician hands over.
-            $expense->forceFill(['on_balance' => false])->save();
-            $advance->update(['status' => 'paid', 'expense_id' => $expense->id, 'paid_on' => $data['paid_on'], 'payment_method' => $data['payment_method'], 'reference_no' => $data['reference_no'] ?? null]);
+            $this->book($advance, $data, $by);
 
             return $advance;
         });
-        $this->tell($advance, 'Salary advance paid', "{$this->money($advance, $advance->amount)} was paid. {$this->money($advance, $advance->monthly_amount)} comes off your salary each month from ".CarbonImmutable::parse($advance->recover_from.'-01')->format('F Y').'.');
+        $this->tell($advance, 'Salary advance paid', "{$this->money($advance, $advance->amount)} was paid. ".$this->recoveryNote($advance));
 
         return $advance;
+    }
+
+    /**
+     * Book the payment: an expense under "Salary advance" on the day the money was given (the daily register shows it
+     * that day), and the advance becomes paid. Call inside a transaction, with the advance approved and locked.
+     *
+     * @param  array{payment_method: string, paid_on: string, reference_no?: ?string}  $data
+     */
+    public function book(SalaryAdvance $advance, array $data, User $by): void
+    {
+        $employee = User::findOrFail($advance->user_id);
+        $expense = new Expense([
+            'expense_date' => $data['paid_on'], 'expense_category_id' => ExpenseCategory::firstOrCreate(['name' => 'Salary advance'], ['is_active' => true])->id,
+            'amount' => $advance->amount, 'payment_method' => $data['payment_method'], 'paid_to' => $employee->name, 'reference_no' => $data['reference_no'] ?? null,
+            'description' => 'Salary advance', 'branch_id' => $employee->branch_id, 'user_id' => $employee->id, 'created_by' => $by->id,
+        ]);
+        // Their own salary, not job money: it must not come off what a technician hands over.
+        $expense->forceFill(['on_balance' => false])->save();
+        $advance->update(['status' => 'paid', 'expense_id' => $expense->id, 'paid_on' => $data['paid_on'], 'payment_method' => $data['payment_method'], 'reference_no' => $data['reference_no'] ?? null]);
+    }
+
+    private function recoveryNote(SalaryAdvance $advance): string
+    {
+        return "{$this->money($advance, $advance->monthly_amount)} comes off your salary each month from ".CarbonImmutable::parse($advance->recover_from.'-01')->format('F Y').'.';
     }
 
     /** Paid by mistake: the payment leaves the books and the advance is waiting to be paid again. */

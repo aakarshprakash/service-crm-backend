@@ -115,6 +115,7 @@ class SettingsController extends Controller
             'auto_assign_on_duty_only' => ['sometimes', 'boolean'],
             'jobs' => ['sometimes', 'array'],
             'jobs.require_signature' => ['sometimes', 'boolean'],
+            'jobs.require_voice_on_pending' => ['sometimes', 'boolean'],
             'jobs.require_punch_in' => ['sometimes', 'boolean'],
             'jobs.age_warning' => ['sometimes', 'integer', 'min:1', 'max:365'],
             'jobs.age_old' => ['sometimes', 'integer', 'min:1', 'max:365'],

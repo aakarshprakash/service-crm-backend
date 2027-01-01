@@ -83,7 +83,7 @@ class SalaryAdvanceController extends Controller
             throw ValidationException::withMessages(['user_id' => 'Choose an employee.']);
         }
 
-        return $this->created($this->advances->create($employee, $data, $request->user())->load('user:id,name,role'), 'Advance added. Record the payment when the money is given.');
+        return $this->created($this->advances->create($employee, $data + $this->paidToday($request), $request->user())->load('user:id,name,role'), 'Advance added and paid. It is in today’s expenses.');
     }
 
     public function decide(Request $request, int $id): JsonResponse
@@ -97,7 +97,25 @@ class SalaryAdvanceController extends Controller
         }
         $data = $request->validate(['note' => ['nullable', 'string', 'max:300']] + $this->planRules(), $this->messages());
 
-        return $this->ok($this->advances->approve($advance, $data, $request->user()), 'Approved. Record the payment when the money is given.');
+        return $this->ok($this->advances->approve($advance, $data + $this->paidToday($request), $request->user()), 'Approved and paid. It is in today’s expenses.');
+    }
+
+    /**
+     * Approving (or entering) an advance pays it today. Apps from before this change send no method: cash, the usual
+     * way an advance is handed over.
+     *
+     * @return array{payment_method: string, paid_on: string, reference_no: ?string}
+     */
+    private function paidToday(Request $request): array
+    {
+        $data = $request->validate([
+            'payment_method' => ['nullable', Rule::in(Expense::METHODS)],
+            'reference_no' => ['nullable', 'string', 'max:100'],
+        ]);
+        $today = $this->now()->toDateString();
+        app(OfficeDayCloseService::class)->assertOpen($today, 'status');
+
+        return ['payment_method' => $data['payment_method'] ?? 'cash', 'paid_on' => $today, 'reference_no' => $data['reference_no'] ?? null];
     }
 
     public function pay(Request $request, int $id): JsonResponse

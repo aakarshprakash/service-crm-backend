@@ -603,6 +603,7 @@ class AuthController extends Controller
                 'tutorial_mode' => (bool) $tenant->setting('tutorial_mode'),
                 'idle_timeout_minutes' => (int) $tenant->setting('idle_timeout_minutes', 15),
                 'require_signature' => (bool) $tenant->setting('jobs.require_signature', false),
+                'require_voice_on_pending' => (bool) $tenant->setting('jobs.require_voice_on_pending', false),
                 'manager_app' => $tenant->feature('manager_app'),
             ] : null,
         ];
