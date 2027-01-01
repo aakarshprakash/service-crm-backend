@@ -285,10 +285,30 @@ class LedgerService
     }
 
     /**
+     * Office wallet money the register has already counted as paid but the cash book still holds as the company's
+     * cash, between local dates: top-ups less returns, less the wallet part of claims approved (booked) in that time.
+     */
+    private function walletUnspentBetween(string $from, string $to): int
+    {
+        $given = (int) WalletEntry::query()->whereBetween('entry_date', [$from, $to])
+            ->sum(DB::raw("CASE WHEN type = 'topup' THEN amount ELSE -amount END"));
+        $spent = (int) ExpenseClaim::query()->where('expense_claims.wallet_amount', '>', 0)
+            ->join('expenses', 'expenses.id', '=', 'expense_claims.expense_id')
+            ->whereBetween('expenses.expense_date', [$from, $to])->sum('expense_claims.wallet_amount');
+
+        return $given - $spent;
+    }
+
+    /**
      * Daily cash transaction register: the cash book and bank book side by side, a day at a time, the way a
      * handwritten register is kept. Money in is grouped by who brought it ("From" a technician, the office counter
      * or online), each line a customer with their phone; money out by who it went to ("To" a person or supplier).
      * Every amount sits in a Cash or a Bank / UPI column, and each day carries its opening and closing balances.
+     *
+     * Office wallets are kept the way the office keeps them on paper: money put in a technician's wallet is paid out
+     * on the day it is given, and money they give back is received. What they later spend from it was already paid,
+     * so an approved claim shows only the part the wallet didn't cover. The register's cash is therefore the cash
+     * book less what sits in wallets (the expense reports still count each claim in full, under its category).
      *
      * @return array{from: string, to: string, opening: array{cash: int, bank: int}, days: list<array>, totals: array<string, int>, closing: array{cash: int, bank: int}}
      */
@@ -300,6 +320,11 @@ class LedgerService
             'cash' => $this->ledger($tenant, 'cash', $from, $from)['opening'],
             'bank' => $this->ledger($tenant, 'bank', $from, $from)['opening'],
         ];
+        // Wallet money given before this period was paid out then, though the cash book still counts it as cash.
+        $before = CarbonImmutable::parse($from)->subDay()->toDateString();
+        if (! $since || $since <= $before) {
+            $balance['cash'] -= $this->walletUnspentBetween($since ?? '2000-01-01', $before);
+        }
         // Entries before the opening date are already inside the opening balances.
         $start = $since && $since > $from ? $since : $from;
         $book = fn (string $method) => $method === 'cash' ? 'cash' : 'bank';
@@ -395,7 +420,7 @@ class LedgerService
             // Advances to technicians: from the bank they move money into cash; in cash they only change hands.
             $advances = CashAdvance::query()->whereBetween('given_on', [$start, $to])->with('technician:id,name')->orderBy('id')->get()
                 ->groupBy(fn (CashAdvance $a) => $a->given_on->format('Y-m-d'));
-            // Their office wallets work the same way, in both directions.
+            // Money put in or taken out of their office wallets: paid out when given, received when given back.
             $wallets = WalletEntry::query()->whereBetween('entry_date', [$start, $to])->with('technician:id,name')->orderBy('id')->get()
                 ->groupBy(fn (WalletEntry $w) => $w->entry_date->format('Y-m-d'));
             $counts = $this->countDifferences($start, $to)->keyBy(fn (OfficeDayClose $c) => $c->close_date->format('Y-m-d'));
@@ -409,8 +434,10 @@ class LedgerService
             ->keyBy(fn (OfficeDayClose $c) => $c->close_date->format('Y-m-d'))
             ->map(fn (OfficeDayClose $c) => $dayCloses->present($c, $latestClose));
 
-        // The staff claim an expense was approved from, so the register can open it.
-        $claims = ExpenseClaim::whereIn('expense_id', collect($expenses)->flatten(1)->pluck('id'))->pluck('id', 'expense_id');
+        // The staff claim an expense was approved from, so the register can open it, and the part its wallet paid.
+        $claims = ExpenseClaim::whereIn('expense_id', collect($expenses)->flatten(1)->pluck('id'))->get(['id', 'expense_id', 'wallet_amount'])->keyBy('expense_id');
+        // Paid from an office wallet: already paid out when the money went into the wallet.
+        $fromWallet = fn (Expense $e) => min((int) $e->amount, (int) ($claims[$e->id]->wallet_amount ?? 0));
         $sum = fn ($rows, string $b) => (int) collect($rows)->where('book', $b)->sum('amount');
         $opening = $balance;
         $grand = ['cash_in' => 0, 'bank_in' => 0, 'cash_out' => 0, 'bank_out' => 0];
@@ -434,12 +461,13 @@ class LedgerService
                     ];
                 })->sortBy(fn ($g) => [$g['kind'] === 'staff' ? 0 : 1, $g['party']])->values();
 
-            $out = collect($expenses[$d] ?? [])->groupBy(fn (Expense $e) => mb_strtolower(trim($e->paid_to ?: ($e->user?->name ?? ''))) ?: '~')
-                ->map(function ($rows) use ($book, $sum, $claims) {
+            $out = collect($expenses[$d] ?? [])->reject(fn (Expense $e) => $e->amount - $fromWallet($e) <= 0)
+                ->groupBy(fn (Expense $e) => mb_strtolower(trim($e->paid_to ?: ($e->user?->name ?? ''))) ?: '~')
+                ->map(function ($rows) use ($book, $sum, $claims, $fromWallet) {
                     $first = $rows->first();
                     $lines = $rows->map(fn (Expense $e) => [
                         'expense_id' => $e->id,
-                        'claim_id' => $claims[$e->id] ?? null,
+                        'claim_id' => $claims[$e->id]->id ?? null,
                         'user_id' => $e->user_id,
                         'user' => $e->user?->name,
                         'category' => $e->category?->name ?? 'Expense',
@@ -447,7 +475,9 @@ class LedgerService
                         'ref' => $e->reference_no,
                         'method' => $e->payment_method,
                         'book' => $book($e->payment_method),
-                        'amount' => (int) $e->amount,
+                        'amount' => (int) $e->amount - $fromWallet($e),
+                        // The rest of the bill, paid from their office wallet: not shown again.
+                        'wallet_amount' => $fromWallet($e),
                     ])->values();
 
                     return [
@@ -487,17 +517,21 @@ class LedgerService
                 'bank_in' => 0,
                 'cash_out' => 0,
                 'bank_out' => (int) $a->amount,
-            ]))->concat(collect($wallets[$d] ?? [])->where('method', '!=', 'cash')->map(fn (WalletEntry $w) => [
-                'transfer_id' => null,
-                'technician_id' => $w->technician_id,
-                'technician' => $w->technician?->name,
-                'particulars' => $w->particulars(),
-                'ref' => $w->reference_no,
-                'cash_in' => $w->isTopup() ? $w->amount : 0,
-                'bank_in' => $w->isTopup() ? 0 : $w->amount,
-                'cash_out' => $w->isTopup() ? 0 : $w->amount,
-                'bank_out' => $w->isTopup() ? $w->amount : 0,
             ]))->values();
+
+            // Office wallet money, in whichever column it was paid from or returned to.
+            $wallet = collect($wallets[$d] ?? [])->map(fn (WalletEntry $w) => [
+                'id' => $w->id,
+                'type' => $w->type,
+                'technician_id' => $w->technician_id,
+                'technician' => $w->technician?->name ?? 'Technician',
+                'amount' => $w->amount,
+                'method' => $w->method,
+                'book' => $book($w->method),
+                'ref' => $w->reference_no,
+                'note' => $w->note,
+            ])->values();
+            $walletSum = fn (string $type, string $b) => (int) $wallet->where('type', $type)->where('book', $b)->sum('amount');
 
             // The office cash count's shortfall or excess: cash only, nothing moves in the bank.
             $count = $counts[$d] ?? null;
@@ -508,10 +542,10 @@ class LedgerService
             ]] : [];
 
             $totals = [
-                'cash_in' => (int) $in->sum('cash') + (int) $contra->sum('cash_in') + (int) collect($adjustments)->sum('cash_in'),
-                'bank_in' => (int) $in->sum('bank') + (int) $contra->sum('bank_in'),
-                'cash_out' => (int) $out->sum('cash') + (int) $contra->sum('cash_out') + (int) collect($adjustments)->sum('cash_out'),
-                'bank_out' => (int) $out->sum('bank') + (int) $contra->sum('bank_out'),
+                'cash_in' => (int) $in->sum('cash') + (int) $contra->sum('cash_in') + (int) collect($adjustments)->sum('cash_in') + $walletSum('return', 'cash'),
+                'bank_in' => (int) $in->sum('bank') + (int) $contra->sum('bank_in') + $walletSum('return', 'bank'),
+                'cash_out' => (int) $out->sum('cash') + (int) $contra->sum('cash_out') + (int) collect($adjustments)->sum('cash_out') + $walletSum('topup', 'cash'),
+                'bank_out' => (int) $out->sum('bank') + (int) $contra->sum('bank_out') + $walletSum('topup', 'bank'),
             ];
             $balance = [
                 'cash' => $balance['cash'] + $totals['cash_in'] - $totals['cash_out'],
@@ -535,14 +569,8 @@ class LedgerService
                     'amount' => (int) $a->amount,
                     'note' => $a->note,
                 ])->values()->all(),
-                // Wallet money in cash, from the drawer or back to it: it changes no total either.
-                'wallet' => collect($wallets[$d] ?? [])->where('method', 'cash')->map(fn (WalletEntry $w) => [
-                    'type' => $w->type,
-                    'technician_id' => $w->technician_id,
-                    'technician' => $w->technician?->name ?? 'Technician',
-                    'amount' => $w->amount,
-                    'note' => $w->note,
-                ])->values()->all(),
+                // Money put in a technician's office wallet (paid) or given back from it (received).
+                'wallet' => $wallet->all(),
                 'handovers' => collect($handovers[$d] ?? [])->groupBy('technician_id')->map(fn ($rows) => [
                     'technician_id' => $rows->first()->technician_id,
                     'technician' => $rows->first()->technician?->name ?? 'Technician',
@@ -550,7 +578,7 @@ class LedgerService
                 ])->values()->all(),
                 'totals' => $totals,
                 'closing' => $balance,
-                'empty' => $in->isEmpty() && $out->isEmpty() && $contra->isEmpty() && ! $adjustments,
+                'empty' => $in->isEmpty() && $out->isEmpty() && $contra->isEmpty() && $wallet->isEmpty() && ! $adjustments,
                 'office_close' => $closes[$d] ?? null,
                 'locked' => $closedThrough !== null && $d <= $closedThrough,
             ];

@@ -279,10 +279,17 @@ class WalletTest extends TestCase
         $this->getJson('/api/v1/books/day-close?date='.$this->today())->assertJsonPath('data.flows.advances', 20000)
             ->assertJsonPath('data.flows.from_technicians', 3000)->assertJsonPath('data.flows.cash_expenses', 0);
 
+        // The register counts wallet money as paid when it is given, so the approved claim isn't paid a second time
+        // and its cash is the cash book less what still sits in wallets.
         $register = $this->getJson('/api/v1/books/register?from='.$this->today().'&to='.$this->today())->assertOk()->json('data');
-        $this->assertSame([['topup', 20000], ['return', 3000]], array_map(fn ($w) => [$w['type'], $w['amount']], $register['days'][0]['wallet']));
+        $day = $register['days'][0];
+        $this->assertSame([['topup', 50000, 'bank'], ['topup', 20000, 'cash'], ['return', 5000, 'bank'], ['return', 3000, 'cash']],
+            array_map(fn ($w) => [$w['type'], $w['amount'], $w['book']], $day['wallet']));
+        $this->assertSame([], $day['payments']);
+        $this->assertSame([], $day['transfers']);
+        $this->assertSame(['cash_in' => 103000, 'bank_in' => 5000, 'cash_out' => 20000, 'bank_out' => 50000], $day['totals']);
         $this->assertSame(22000, $register['cash_now']['in_wallets']);
-        $this->assertSame($balances['cash_book'], $register['closing']['cash']);
+        $this->assertSame($balances['cash_book'] - $balances['in_wallets'], $register['closing']['cash']);
         $this->assertSame($balances['bank'], $register['closing']['bank']);
 
         $tb = $this->getJson('/api/v1/books/accounts')->assertOk()->json('data');
@@ -294,6 +301,52 @@ class WalletTest extends TestCase
                 $this->assertSame($expected, $ledger['closing']);
             }
         });
+    }
+
+    /**
+     * ₹1000 put in the wallet is paid out that day. A ₹200 expense paid from it doesn't show again; one bigger than
+     * what's left shows only the part the wallet didn't cover; money given back is received. The expense reports
+     * still count every claim in full.
+     */
+    public function test_the_register_and_day_book_count_wallet_money_when_given_not_when_spent(): void
+    {
+        $yesterday = now($this->tenant->timezone)->subDay()->toDateString();
+        $today = $this->today();
+        $spend = fn (int $amount, string $date) => $this->as($this->accountant)->postJson('/api/v1/expense-claims', [
+            'user_id' => $this->tech->id, 'expense_category_id' => $this->category(), 'amount' => $amount, 'claim_date' => $date, 'paid_by' => 'cash',
+        ])->assertCreated()->assertJsonPath('data.status', 'approved');
+
+        // Yesterday: ₹1000 in, ₹200 spent from it.
+        $this->entry('topup', 100000, 'cash', ['entry_date' => $yesterday, 'note' => 'For petrol'])->assertCreated();
+        $spend(20000, $yesterday)->assertJsonPath('data.wallet_amount', 20000);
+        // Today: ₹100 given back, then ₹900 spent, ₹700 of it from the wallet.
+        $this->entry('return', 10000, 'cash')->assertCreated();
+        $spend(90000, $today)->assertJsonPath('data.wallet_amount', 70000);
+
+        $register = $this->getJson("/api/v1/books/register?from={$yesterday}&to={$today}")->assertOk()->json('data');
+        [$first, $second] = $register['days'];
+        $this->assertSame([['topup', 100000, 'cash', 'For petrol']], array_map(fn ($w) => [$w['type'], $w['amount'], $w['book'], $w['note']], $first['wallet']));
+        $this->assertSame([], $first['payments']);
+        $this->assertSame(['cash_in' => 0, 'bank_in' => 0, 'cash_out' => 100000, 'bank_out' => 0], $first['totals']);
+
+        $this->assertSame([['return', 10000]], array_map(fn ($w) => [$w['type'], $w['amount']], $second['wallet']));
+        $line = $second['payments'][0]['lines'][0];
+        $this->assertSame([20000, 70000], [$line['amount'], $line['wallet_amount']]);
+        $this->assertNotNull($line['claim_id']);
+        $this->assertSame(['cash_in' => 10000, 'bank_in' => 0, 'cash_out' => 20000, 'bank_out' => 0], $second['totals']);
+        $this->assertSame(-110000, $register['closing']['cash']);
+
+        // Asked for today alone, the day starts where yesterday ended.
+        $this->assertSame($first['closing'], $this->getJson("/api/v1/books/register?from={$today}&to={$today}")->json('data.opening'));
+
+        // The day book: the same money out and in.
+        $book = $this->getJson("/api/v1/books/day-book?from={$yesterday}&to={$today}")->assertOk()
+            ->assertJsonPath('meta.out', 120000)->assertJsonPath('meta.in', 10000);
+        $this->assertSame([['Wallet money given', $this->tech->name, 0, 100000], ['Expense', $this->tech->name, 0, 20000], ['Wallet money returned', $this->tech->name, 10000, 0]],
+            array_map(fn ($r) => [$r['kind'], $r['party'], $r['in'], $r['out']], $book->json('data')));
+
+        // Expense reports still count both bills in full, under their category.
+        $this->getJson("/api/v1/books/summary?from={$yesterday}&to={$today}")->assertOk()->assertJsonPath('data.expense', 110000);
     }
 
     public function test_the_technician_sees_their_own_wallet_and_only_the_office_changes_it(): void
