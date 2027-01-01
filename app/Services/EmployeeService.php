@@ -38,7 +38,7 @@ class EmployeeService
 
     public function profile(User $user): EmployeeProfile
     {
-        return EmployeeProfile::firstOrCreate(['user_id' => $user->id], ['weekly_offs' => [7], 'monthly_salary' => 0])->refresh();
+        return EmployeeProfile::firstOrCreate(['user_id' => $user->id], ['monthly_salary' => 0])->refresh();
     }
 
     // ---- Salary ---------------------------------------------------------------------

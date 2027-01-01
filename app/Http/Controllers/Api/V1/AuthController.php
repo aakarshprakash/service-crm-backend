@@ -601,6 +601,7 @@ class AuthController extends Controller
                 'online_payments' => $tenant->onlinePaymentsEnabled(),
                 'portal_enabled' => $tenant->portalEnabled(),
                 'tutorial_mode' => (bool) $tenant->setting('tutorial_mode'),
+                'idle_timeout_minutes' => (int) $tenant->setting('idle_timeout_minutes', 15),
                 'require_signature' => (bool) $tenant->setting('jobs.require_signature', false),
                 'manager_app' => $tenant->feature('manager_app'),
             ] : null,

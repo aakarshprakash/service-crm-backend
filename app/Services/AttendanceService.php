@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Enums\Role;
 use App\Models\AttendanceAdjustment;
+use App\Models\AttendanceRequest;
 use App\Models\Branch;
 use App\Models\EmployeeProfile;
 use App\Models\Holiday;
@@ -25,8 +26,9 @@ use Illuminate\Validation\ValidationException;
  * Day status, first match wins: future · not joined / left · manual adjustment ·
  * approved leave · punched (present) · holiday · weekly off · absent.
  *
- * Shifts add late arrival, early leaving and extra time to a day. They only flag: a late day
- * is still a day present, so payroll is unaffected.
+ * Shifts add late arrival, early leaving and extra time to a day. A late day is still a day present;
+ * the company's pay rules (settings attendance.*) can turn a short day into a half day or absent here,
+ * and PayrollService turns late days and extra time into pay cuts and overtime.
  */
 class AttendanceService
 {
@@ -54,6 +56,11 @@ class AttendanceService
             throw ValidationException::withMessages(['location' => 'Turn on location (GPS) to punch '.$data['type'].'.']);
         }
 
+        $profile = EmployeeProfile::with('shift')->where('user_id', $user->id)->first();
+        if ($data['type'] === 'in') {
+            $this->assertMayPunchToday($tenant, $user, $profile);
+        }
+
         $branch = $user->branch_id ? Branch::find($user->branch_id) : null;
         $distance = null;
         $within = null;
@@ -70,7 +77,7 @@ class AttendanceService
         }
 
         // Kept with the punch, so changing a shift later doesn't rewrite this day.
-        $shift = $this->shiftFor(EmployeeProfile::with('shift')->where('user_id', $user->id)->first());
+        $shift = $this->shiftFor($profile);
         $log = PunchLog::create([
             'shift_name' => $shift?->name,
             'shift_start' => $shift?->start_time,
@@ -91,6 +98,26 @@ class AttendanceService
         return $log;
     }
 
+    /**
+     * A company can turn off punching in on weekly offs and holidays. Technicians can be let through (emergency jobs
+     * need a punch in); what they work that day then waits for the office's approval like any overtime.
+     */
+    private function assertMayPunchToday(Tenant $tenant, User $user, ?EmployeeProfile $profile): void
+    {
+        if ($tenant->setting('attendance.off_day_punch', 'allow') !== 'block') {
+            return;
+        }
+        if ($user->role === Role::Technician && $tenant->setting('attendance.off_day_technicians', true)) {
+            return;
+        }
+        $today = CarbonImmutable::now($tenant->timezone);
+        $holiday = Holiday::where('is_active', true)->whereDate('date', $today->toDateString())->value('name');
+        if ($holiday || in_array($today->isoWeekday(), $this->weeklyOffs($profile), true)) {
+            $what = $holiday ? "a holiday ({$holiday})" : 'your day off';
+            throw ValidationException::withMessages(['type' => "Today is {$what}, so punching in is turned off. Ask the office if you need to work today."]);
+        }
+    }
+
     /** The shift someone works now: their own, otherwise the company's default. */
     /**
      * Someone's own shift if active, else the company's default. A caller working through many people passes the
@@ -104,6 +131,14 @@ class AttendanceService
         }
 
         return $default === false ? $this->defaultShift() : $default;
+    }
+
+    /** Someone's days off: their own if set, else their shift's (own or the company default), else Sunday. */
+    public function weeklyOffs(?EmployeeProfile $profile, Shift|false|null $shift = false): array
+    {
+        $shift = $shift === false ? $this->shiftFor($profile) : $shift;
+
+        return $profile ? $profile->weeklyOffs($shift) : array_map('intval', $shift?->weekly_offs ?? [7]);
     }
 
     private function defaultShift(): ?Shift
@@ -161,22 +196,38 @@ class AttendanceService
             ->where('from_date', '<=', $to)->where('to_date', '>=', $from)->get()->groupBy('user_id');
         $holidays = Holiday::where('is_active', true)->whereBetween('date', [$from, $to])->pluck('name', 'date')
             ->mapWithKeys(fn ($name, $date) => [substr((string) $date, 0, 10) => $name]);
+        $corrections = AttendanceRequest::whereIn('user_id', $ids)->where('kind', 'correction')->where('status', 'approved')
+            ->whereBetween('date', [$from, $to])->latest('id')->get()->unique(fn ($r) => $r->user_id.'|'.$r->date->toDateString())
+            ->keyBy(fn ($r) => $r->user_id.'|'.$r->date->toDateString());
         $profiles = EmployeeProfile::with('shift')->whereIn('user_id', $ids)->get()->keyBy('user_id');
         $defaultShift = $this->defaultShift();
+        $halfBelow = $tenant->setting('attendance.half_day_below');
+        $absentBelow = $tenant->setting('attendance.absent_below');
 
         $out = [];
         foreach ($users as $user) {
             $profile = $profiles[$user->id] ?? null;
-            $offs = $profile?->weeklyOffs() ?? [7];
+            $currentShift = $this->shiftFor($profile, $defaultShift);
+            $offs = $this->weeklyOffs($profile, $currentShift);
             $joined = $profile?->date_of_joining?->toDateString();
             $left = $profile?->date_of_leaving?->toDateString();
             $userLeaves = $leaves[$user->id] ?? collect();
-            $currentShift = $this->shiftFor($profile, $defaultShift);
 
             foreach (CarbonPeriod::create($from, $to) as $day) {
                 $d = $day->format('Y-m-d');
                 $dayPunches = $punches[$user->id.'|'.$d] ?? collect();
+                // An approved correction replaces the day's punches; the real punches stay in the log.
+                $correction = $corrections[$user->id.'|'.$d] ?? null;
+                if ($correction) {
+                    $dayPunches = $this->correctedPunches($correction, $dayPunches->first(), $currentShift, $tz);
+                }
                 [$in, $outAt, $minutes, $outside] = $this->worked($dayPunches, $tz, $d === $today);
+                // Forgot to punch out: the automatic punch out isn't when they left, so the day counts up to shift end only.
+                $autoOut = ! $correction && $dayPunches->isNotEmpty() && $dayPunches->last()->source === 'auto';
+                if ($autoOut) {
+                    $minutes = $this->upToShiftEnd($dayPunches, $d, $tz, $minutes);
+                }
+                $offDay = isset($holidays[$d]) || in_array($day->isoWeekday(), $offs, true);
                 $leave = $userLeaves->first(fn (LeaveRequest $l) => $l->from_date->toDateString() <= $d && $l->to_date->toDateString() >= $d);
                 $adj = $adjustments[$user->id.'|'.$d] ?? null;
 
@@ -188,11 +239,17 @@ class AttendanceService
                     $dayPunches->isNotEmpty() => 'present',
                     isset($holidays[$d]) => 'holiday',
                     in_array($day->isoWeekday(), $offs, true) => 'weekly_off',
+                    // Staff whose attendance isn't tracked are paid unless on leave.
+                    $profile?->track_attendance === false => 'present',
                     default => 'absent',
                 };
                 // Only a normal working day is judged against the shift.
                 $working = $adj === null && $leave === null && ! isset($holidays[$d]) && ! in_array($day->isoWeekday(), $offs, true);
-                [$late, $early, $extra] = $this->timing($dayPunches, $d, $tz, $minutes, $working);
+                // Short-day rule: only a finished day. Today may go on, and a missing punch out is not a short day.
+                $short = $status === 'present' && $working && $d !== $today && ! $autoOut && $dayPunches->last()?->type === 'out'
+                    ? $this->shortDay($minutes, $halfBelow, $absentBelow) : null;
+                $status = $short ?? $status;
+                [$late, $early, $extra] = $this->timing($dayPunches, $d, $tz, $minutes, $working, $autoOut);
                 $shiftPunch = $dayPunches->first(fn (PunchLog $p) => $p->shift_start !== null);
 
                 $out[$user->id][$d] = [
@@ -213,6 +270,10 @@ class AttendanceService
                     'holiday' => $holidays[$d] ?? null,
                     'adjusted' => $adj !== null,
                     'note' => $adj?->note,
+                    'short_day' => $short !== null,
+                    'off_day' => $offDay,
+                    'corrected' => $correction !== null,
+                    'auto_out' => $autoOut,
                 ];
             }
         }
@@ -220,20 +281,30 @@ class AttendanceService
         return $out;
     }
 
+    /** 'absent' / 'half_day' when fewer hours were worked than the company's rule allows, else null. */
+    private function shortDay(int $minutes, mixed $halfBelow, mixed $absentBelow): ?string
+    {
+        return match (true) {
+            $absentBelow !== null && $minutes < $absentBelow * 60 => 'absent',
+            $halfBelow !== null && $minutes < $halfBelow * 60 => 'half_day',
+            default => null,
+        };
+    }
+
     /**
      * Late by, left early by and extra minutes, from the shift kept with the day's punches.
      *
      * @return array{0: int, 1: int, 2: int}
      */
-    private function timing(Collection $punches, string $date, string $tz, int $minutes, bool $working): array
+    private function timing(Collection $punches, string $date, string $tz, int $minutes, bool $working, bool $autoOut = false): array
     {
         $first = $punches->firstWhere('type', 'in');
         if (! $first?->shift_start || ! $first->shift_end) {
             return [0, 0, 0];
         }
-        // A day off has no hours to keep: whatever was worked is extra.
+        // A day off has no hours to keep: whatever was worked is extra (not when the punch out was automatic).
         if (! $working) {
-            return [0, 0, $minutes];
+            return [0, 0, $autoOut ? 0 : $minutes];
         }
         $start = CarbonImmutable::parse("{$date} {$first->shift_start}", $tz);
         $end = CarbonImmutable::parse("{$date} {$first->shift_end}", $tz);
@@ -242,9 +313,35 @@ class AttendanceService
         $last = $punches->last();
         // Still on duty, or back from a break, isn't leaving early.
         $earlyBy = $last->type === 'out' ? (int) floor(($end->getTimestamp() - $last->created_at->getTimestamp()) / 60) : 0;
-        $length = (int) (($end->getTimestamp() - $start->getTimestamp()) / 60);
+        // Overtime is time after the shift ends; coming in early isn't. None when the punch out was automatic.
+        $after = $last->type === 'out' && ! $autoOut ? (int) floor(($last->created_at->getTimestamp() - $end->getTimestamp()) / 60) : 0;
 
-        return [$lateBy > (int) $first->shift_grace ? $lateBy : 0, max(0, $earlyBy), max(0, $minutes - $length)];
+        return [$lateBy > (int) $first->shift_grace ? $lateBy : 0, $autoOut ? 0 : max(0, $earlyBy), max(0, $after)];
+    }
+
+    /** Minutes worked, counted no later than the shift's end. */
+    private function upToShiftEnd(Collection $punches, string $date, string $tz, int $minutes): int
+    {
+        $first = $punches->firstWhere('type', 'in');
+        if (! $first?->shift_end) {
+            return $minutes;
+        }
+        $end = CarbonImmutable::parse("{$date} {$first->shift_end}", $tz);
+
+        return max(0, min($minutes, (int) floor(($end->getTimestamp() - $first->created_at->getTimestamp()) / 60)));
+    }
+
+    /** The in and out an approved correction gives the day, carrying the shift the day was worked on. */
+    private function correctedPunches(AttendanceRequest $correction, ?PunchLog $real, ?Shift $shift, string $tz): Collection
+    {
+        $date = $correction->date->toDateString();
+        $make = fn (string $type, string $time) => tap(new PunchLog([
+            'user_id' => $correction->user_id, 'type' => $type, 'source' => 'corrected',
+            'shift_name' => $real?->shift_name ?? $shift?->name, 'shift_start' => $real?->shift_start ?? $shift?->start_time,
+            'shift_end' => $real?->shift_end ?? $shift?->end_time, 'shift_grace' => $real?->shift_grace ?? $shift?->grace_minutes,
+        ]), fn (PunchLog $p) => $p->created_at = CarbonImmutable::parse("{$date} {$time}", $tz)->utc());
+
+        return collect([$make('in', $correction->in_time), $make('out', $correction->out_time)]);
     }
 
     /** @return array{0: ?string, 1: ?string, 2: int, 3: bool} first in, last out, minutes worked, any punch outside the fence */

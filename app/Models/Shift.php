@@ -10,12 +10,13 @@ class Shift extends Model
 {
     use Auditable, BelongsToTenant;
 
-    protected $fillable = ['name', 'start_time', 'end_time', 'grace_minutes', 'is_default', 'is_active'];
+    protected $fillable = ['name', 'start_time', 'end_time', 'grace_minutes', 'weekly_offs', 'is_default', 'is_active'];
 
     protected function casts(): array
     {
         return [
             'grace_minutes' => 'integer',
+            'weekly_offs' => 'array',
             'is_default' => 'boolean',
             'is_active' => 'boolean',
         ];

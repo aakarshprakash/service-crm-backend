@@ -27,6 +27,18 @@ class SettingsTest extends TestCase
         $this->actingAsUser($tech->fresh())->getJson('/api/v1/auth/me')->assertJsonPath('data.user.tenant.tutorial_mode', true);
     }
 
+    public function test_idle_sign_out_defaults_to_15_minutes_and_only_allowed_choices_save(): void
+    {
+        ['admin' => $admin] = $this->makeTenant();
+
+        $this->actingAsUser($admin->fresh())->getJson('/api/v1/auth/me')->assertJsonPath('data.user.tenant.idle_timeout_minutes', 15);
+        $this->putJson('/api/v1/settings/preferences', ['idle_timeout_minutes' => 7])->assertUnprocessable();
+        $this->putJson('/api/v1/settings/preferences', ['idle_timeout_minutes' => 0])->assertOk()->assertJsonPath('data.idle_timeout_minutes', 0);
+
+        $this->forgetGuards();
+        $this->actingAsUser($admin->fresh())->getJson('/api/v1/auth/me')->assertJsonPath('data.user.tenant.idle_timeout_minutes', 0);
+    }
+
     public function test_admin_can_save_own_smtp_account_without_the_password_ever_coming_back_and_send_a_test_email(): void
     {
         ['tenant' => $tenant, 'admin' => $admin] = $this->makeTenant();

@@ -231,7 +231,7 @@ class HrController extends Controller
             'dates' => array_keys($days[$users->first()?->id] ?? []),
             'rows' => $users->map(fn (User $u) => [
                 'user' => ['id' => $u->id, 'name' => $u->name, 'role' => $u->role->value, 'branch' => $u->branch?->name],
-                'days' => collect($days[$u->id])->map(fn ($d) => ['code' => $d['code'], 'status' => $d['status'], 'in' => $d['in'], 'out' => $d['out'], 'minutes' => $d['minutes'], 'outside' => $d['outside'], 'adjusted' => $d['adjusted'], 'note' => $d['note'] ?? $d['leave_type'] ?? $d['holiday'], 'late_minutes' => $d['late_minutes'], 'early_minutes' => $d['early_minutes'], 'extra_minutes' => $d['extra_minutes']]),
+                'days' => collect($days[$u->id])->map(fn ($d) => ['code' => $d['code'], 'status' => $d['status'], 'in' => $d['in'], 'out' => $d['out'], 'minutes' => $d['minutes'], 'outside' => $d['outside'], 'adjusted' => $d['adjusted'], 'note' => $d['note'] ?? $d['leave_type'] ?? $d['holiday'], 'late_minutes' => $d['late_minutes'], 'early_minutes' => $d['early_minutes'], 'extra_minutes' => $d['extra_minutes'], 'short_day' => $d['short_day'], 'off_day' => $d['off_day'], 'corrected' => $d['corrected'], 'auto_out' => $d['auto_out']]),
                 'summary' => $this->attendance->summarize($days[$u->id]),
             ])->values(),
         ]);
@@ -343,6 +343,7 @@ class HrController extends Controller
             'adjustments.*.name' => ['required', 'string', 'max:60'],
             'adjustments.*.type' => ['required', Rule::in(['earning', 'deduction'])],
             'adjustments.*.amount' => ['required', 'integer', 'min:1', 'max:100000000'],
+            'adjustments.*.rule' => ['nullable', Rule::in(['late', 'overtime'])],
             'bonus' => ['sometimes', 'integer', 'min:0', 'max:100000000'],
             'other_deduction' => ['sometimes', 'integer', 'min:0', 'max:100000000'],
             // Null puts back what payroll works out from attendance, or from the advance's plan.
