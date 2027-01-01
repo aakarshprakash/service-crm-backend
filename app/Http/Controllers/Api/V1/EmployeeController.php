@@ -40,7 +40,7 @@ class EmployeeController extends Controller
     public function index(Request $request): JsonResponse
     {
         [$base, $inStage] = $this->listQuery($request);
-        $users = $base()->with(['branch:id,name', 'employeeProfile'])
+        $users = $base()->with(['branch:id,name', 'employeeProfile', 'serviceLocations:id,name'])
             ->when($request->filled('stage'), fn ($q) => $inStage($q, (string) $request->string('stage')))
             ->orderBy('name')->paginate($this->perPage($request, 50));
 
@@ -50,6 +50,8 @@ class EmployeeController extends Controller
 
         return $this->paginated($users, fn (User $u) => [
             'id' => $u->id, 'name' => $u->name, 'email' => $u->email, 'phone' => $u->phone, 'role' => $u->role->value,
+            'extra_roles' => $u->extra_roles, 'punch_status' => $u->punch_status, 'last_login_at' => $u->last_login_at,
+            'service_locations' => $u->serviceLocations->map->only(['id', 'name']),
             'status' => $u->status, 'branch' => $u->branch?->name, 'profile' => $u->employeeProfile,
             'stage' => $this->stageOf($u), 'advance_outstanding' => (int) ($advances[$u->id] ?? 0),
         ], [
@@ -92,10 +94,10 @@ class EmployeeController extends Controller
         return $u->status === 'inactive' ? 'exited' : ($u->employeeProfile?->stage ?? 'active');
     }
 
-    /** @return array{0: \Closure, 1: \Closure} the list's base query (search, role) and its stage filter */
+    /** @return array{0: \Closure, 1: \Closure} the list's base query (search, role, sign-in status) and its stage filter */
     private function listQuery(Request $request): array
     {
-        $request->validate(['stage' => ['nullable', Rule::in([...self::STAGES, 'current'])]]);
+        $request->validate(['stage' => ['nullable', Rule::in([...self::STAGES, 'current'])], 'status' => ['nullable', Rule::in(['active', 'invited', 'inactive'])]]);
         $this->employees->applyDue();
         // Someone with no HR details yet counts as a current employee, unless their login is already switched off.
         $inStage = fn ($q, string $stage) => match ($stage) {
@@ -106,8 +108,9 @@ class EmployeeController extends Controller
         };
         $base = fn () => User::inTenant()->where('role', '!=', Role::Customer->value)
             ->when($request->filled('search'), fn ($q) => $q->where(fn ($w) => $w->where('name', 'like', $like = $this->like($request->string('search')))
-                ->orWhere('phone', 'like', $like)->orWhereHas('employeeProfile', fn ($p) => $p->where('employee_code', 'like', $like)->orWhere('designation', 'like', $like))))
-            ->when($request->filled('role'), fn ($q) => $q->where('role', $request->string('role')));
+                ->orWhere('phone', 'like', $like)->orWhere('email', 'like', $like)->orWhereHas('employeeProfile', fn ($p) => $p->where('employee_code', 'like', $like)->orWhere('designation', 'like', $like))))
+            ->when($request->filled('role'), fn ($q) => $q->where('role', $request->string('role')))
+            ->when($request->filled('status'), fn ($q) => $q->where('status', $request->string('status')));
 
         return [$base, $inStage];
     }
