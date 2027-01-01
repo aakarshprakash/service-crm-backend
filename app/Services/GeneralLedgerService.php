@@ -15,6 +15,7 @@ use App\Models\OfficeDayClose;
 use App\Models\Payment;
 use App\Models\Tenant;
 use App\Models\WalletEntry;
+use App\Support\BookYears;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Collection;
 
@@ -29,6 +30,10 @@ use Illuminate\Support\Collection;
  *  - Deposit / withdraw: Dr Bank, Cr Cash (or the other way round)
  *  - Office cash count:  the shortfall or excess between Cash and "Cash short & excess"
  *  - Opening balances:   Dr Cash, Bank and what customers owed then, Cr Capital
+ *  - New books started:  Cash, Bank and GST taken to their new opening figures, the other side in Capital
+ *
+ * A new financial year starts with its income and expense accounts at zero: what earlier years made is brought
+ * forward in "Profit of earlier years". Cash, bank, customers and GST carry on from their closing balances.
  *
  * Cash and Bank agree with the cash book and bank book (LedgerService) entry for entry. Sales are counted on the
  * bill date; the Profit & loss page counts them when the money comes in.
@@ -46,6 +51,12 @@ class GeneralLedgerService
 
     private const SOURCES = ['opening', 'invoices', 'receipts', 'incomes', 'expenses', 'transfers', 'deposits', 'counts'];
 
+    /** What a year's profit is made of: these start every financial year at zero. */
+    private static function isProfitAccount(string $code): bool
+    {
+        return $code === 'cash_diff' || (bool) preg_match('/^(sales_|income:|expense:)/', $code);
+    }
+
     private const MONEY_METHODS = ['cash', 'upi', 'cheque', 'bank_transfer', 'online'];
 
     public function __construct(private BooksService $books, private LedgerService $cashBook) {}
@@ -56,7 +67,7 @@ class GeneralLedgerService
      */
     public function trialBalance(Tenant $tenant, string $from, string $to): array
     {
-        $before = $this->totals($tenant, '2000-01-01', $this->dayBefore($from));
+        $before = $this->broughtForward($tenant, $from);
         $during = $this->totals($tenant, $from, $to);
         $chart = $this->chart(array_keys($before['net'] + $during['net']));
 
@@ -90,7 +101,7 @@ class GeneralLedgerService
     /** Each customer's account: what they owed at `from`, billed, paid, and owe at `to`. */
     public function customers(Tenant $tenant, string $from, string $to, ?string $search = null): array
     {
-        $before = $this->totals($tenant, '2000-01-01', $this->dayBefore($from));
+        $before = $this->broughtForward($tenant, $from);
         $during = $this->totals($tenant, $from, $to);
         $ids = collect(array_keys($before['parties'] + $during['party_dr'] + $during['party_cr']));
         $names = $ids->isEmpty() ? collect() : Customer::withTrashed()->whereIn('id', $ids)
@@ -116,7 +127,7 @@ class GeneralLedgerService
     public function account(Tenant $tenant, string $code, string $from, string $to): array
     {
         [$account, $party] = $this->resolve($code);
-        $before = $this->totals($tenant, '2000-01-01', $this->dayBefore($from));
+        $before = $this->broughtForward($tenant, $from);
         $opening = $party ? (int) ($before['parties'][$party] ?? 0) : (int) ($before['net'][$account] ?? 0);
 
         $vouchers = $this->vouchers($tenant, $from, $to, $this->sourcesFor($account), $party);
@@ -197,7 +208,11 @@ class GeneralLedgerService
             ? [['code' => 'cash_diff', 'name' => 'Cash short & excess', 'group' => 'expenses', 'kind' => 'expense', 'note' => 'Office cash counts that did not match the book.']]
             : [];
 
-        return [...$fixed, ...$income, ...$expenses, ...$diff];
+        $retained = isset($used['retained'])
+            ? [['code' => 'retained', 'name' => 'Profit of earlier years', 'group' => 'equity', 'kind' => 'retained', 'note' => 'Income less expenses of the financial years before this one.']]
+            : [];
+
+        return [...$fixed, ...$retained, ...$income, ...$expenses, ...$diff];
     }
 
     /** "customer:12" is the Customers account for one customer. */
@@ -217,7 +232,8 @@ class GeneralLedgerService
             $account === 'bank' => ['opening', 'receipts', 'incomes', 'expenses', 'transfers', 'deposits'],
             $account === 'debtors' => ['opening', 'invoices', 'receipts'],
             $account === 'capital' => ['opening'],
-            in_array($account, ['gst', 'sales_job', 'sales_walkin'], true) => ['invoices'],
+            $account === 'gst' => ['opening', 'invoices'],
+            in_array($account, ['sales_job', 'sales_walkin'], true) => ['invoices'],
             str_starts_with($account, 'income:') => ['incomes'],
             str_starts_with($account, 'expense:') => ['expenses'],
             $account === 'cash_diff' => ['counts'],
@@ -236,14 +252,80 @@ class GeneralLedgerService
     }
 
     /**
+     * Every account's balance at the start of a day, from the opening balances that hold for it. Income and
+     * expenses of earlier financial years are gathered in `retained`.
+     *
+     * @return array{net: array<string, int>, parties: array<int, int>}
+     */
+    private function broughtForward(Tenant $tenant, string $from): array
+    {
+        $since = BookYears::openingFor($tenant, $from)['date'] ?? '2000-01-01';
+        $until = $this->dayBefore($from);
+        if ($since > $until) {
+            return ['net' => [], 'parties' => []];
+        }
+        $t = $this->totals($tenant, $since, $until);
+        $yearStart = BookYears::yearStart($tenant, $from);
+        if ($since < $yearStart) {
+            $earlier = $yearStart === $from ? $t : $this->totals($tenant, $since, $this->dayBefore($yearStart));
+            foreach ($earlier['net'] as $code => $amount) {
+                if (self::isProfitAccount($code)) {
+                    $t['net'][$code] -= $amount;
+                    $t['net']['retained'] = ($t['net']['retained'] ?? 0) + $amount;
+                }
+            }
+        }
+
+        return ['net' => array_filter($t['net']), 'parties' => $t['parties']];
+    }
+
+    /**
+     * The opening entries dated from..to, each with its lines. The first one in the period's books brings every
+     * balance in; new books started later in the period only move cash, bank and GST to their new figures, as
+     * what customers owe is the same on both sides.
+     *
+     * @return list<array{date: string, narration: string, lines: list<array>}>
+     */
+    private function openingEntries(Tenant $tenant, string $from, string $to): array
+    {
+        $entries = [];
+        $first = BookYears::openingFor($tenant, $from);
+        if ($first['date'] && $first['date'] >= $from && $first['date'] <= $to) {
+            $owed = $this->owedBefore($tenant, $first['date']);
+            $lines = [['account' => 'cash', 'amount' => $first['cash']], ['account' => 'bank', 'amount' => $first['bank']]];
+            foreach ($owed as $customerId => $amount) {
+                $lines[] = ['account' => 'debtors', 'party' => $customerId, 'amount' => $amount];
+            }
+            // Capital takes the other side of everything brought in.
+            $lines[] = ['account' => 'capital', 'amount' => -($first['cash'] + $first['bank'] + array_sum($owed))];
+            $entries[] = ['date' => $first['date'], 'narration' => 'Opening balances', 'lines' => $lines];
+        }
+        foreach ($first['date'] ? BookYears::restarts($tenant, max($from, $first['date']), $to) : [] as $new) {
+            $until = $this->dayBefore($new['date']);
+            $old = $this->totals($tenant, BookYears::openingFor($tenant, $until)['date'], $until)['net'];
+            $lines = [];
+            foreach (['cash' => $new['cash'], 'bank' => $new['bank'], 'gst' => 0] as $account => $amount) {
+                if ($change = $amount - ($old[$account] ?? 0)) {
+                    $lines[] = ['account' => $account, 'amount' => $change];
+                }
+            }
+            if ($lines) {
+                $lines[] = ['account' => 'capital', 'amount' => -array_sum(array_column($lines, 'amount'))];
+                $entries[] = ['date' => $new['date'], 'narration' => 'New books started: opening balances', 'lines' => $lines];
+            }
+        }
+
+        return $entries;
+    }
+
+    /**
      * The entries between local dates (inclusive), each with its lines, oldest first. Entries before the books'
-     * opening date are left out: the opening balances already hold them.
+     * first opening date are left out: the opening balances already hold them.
      */
     private function vouchers(Tenant $tenant, string $from, string $to, array $sources, ?int $party = null): Collection
     {
         $tz = $tenant->timezone;
-        $opening = $this->cashBook->opening($tenant);
-        $since = $opening['date'];
+        $since = BookYears::openingFor($tenant, $from)['date'];
         $start = $since && $since > $from ? $since : $from;
         if ($start > $to) {
             return collect();
@@ -253,22 +335,13 @@ class GeneralLedgerService
         $out = collect();
         $local = fn ($at) => CarbonImmutable::parse($at)->timezone($tz);
 
-        if (isset($want['opening']) && $since && $since >= $from && $since <= $to) {
-            $owed = $this->owedBefore($tenant, $since);
-            $lines = [];
-            if (! $party) {
-                $lines[] = ['account' => 'cash', 'amount' => $opening['cash']];
-                $lines[] = ['account' => 'bank', 'amount' => $opening['bank']];
+        if (isset($want['opening'])) {
+            foreach ($this->openingEntries($tenant, $from, $to) as $entry) {
+                // One customer's ledger only shows what they themselves owed then.
+                $lines = $party ? array_values(array_filter($entry['lines'], fn ($l) => $l['account'] === 'capital' || ($l['party'] ?? null) === $party)) : $entry['lines'];
+                $out->push(['date' => $entry['date'], 'at' => $entry['date'].' 00:00', 'type' => 'opening', 'number' => null,
+                    'narration' => $entry['narration'], 'link' => ['opening' => true], 'lines' => $lines]);
             }
-            foreach ($owed as $customerId => $amount) {
-                if (! $party || $party === $customerId) {
-                    $lines[] = ['account' => 'debtors', 'party' => $customerId, 'amount' => $amount];
-                }
-            }
-            // Capital takes the other side of everything brought in.
-            $lines[] = ['account' => 'capital', 'amount' => -($opening['cash'] + $opening['bank'] + array_sum($owed))];
-            $out->push(['date' => $since, 'at' => $since.' 00:00', 'type' => 'opening', 'number' => null,
-                'narration' => 'Opening balances', 'link' => ['opening' => true], 'lines' => $lines]);
         }
 
         if (isset($want['invoices'])) {
@@ -390,8 +463,8 @@ class GeneralLedgerService
 
     /**
      * Each account's debits and credits between local dates (inclusive), added up by the database: the same
-     * figures as summing vouchers(), without reading every entry. Only entries from the opening date count;
-     * the opening entry is included when the opening date falls in the range.
+     * figures as summing vouchers(), without reading every entry. Only entries from the first opening date count;
+     * opening entries dated in the range are included.
      *
      * @return array{net: array<string, int>, dr: array<string, int>, cr: array<string, int>, parties: array<int, int>, party_dr: array<int, int>, party_cr: array<int, int>}
      */
@@ -410,17 +483,12 @@ class GeneralLedgerService
             }
         };
 
-        $opening = $this->cashBook->opening($tenant);
-        $since = $opening['date'];
+        $since = BookYears::openingFor($tenant, $from)['date'];
         $start = $since && $since > $from ? $since : $from;
-        if ($since && $since >= $from && $since <= $to) {
-            $owed = $this->owedBefore($tenant, $since);
-            $post('cash', $opening['cash']);
-            $post('bank', $opening['bank']);
-            foreach ($owed as $customerId => $amount) {
-                $post('debtors', $amount, $customerId);
+        foreach ($this->openingEntries($tenant, $from, $to) as $entry) {
+            foreach ($entry['lines'] as $l) {
+                $post($l['account'], $l['amount'], $l['party'] ?? null);
             }
-            $post('capital', -($opening['cash'] + $opening['bank'] + array_sum($owed)));
         }
         if ($start > $to) {
             return $t;
