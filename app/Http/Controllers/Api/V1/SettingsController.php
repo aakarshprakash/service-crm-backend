@@ -13,6 +13,7 @@ use App\Services\TenantMailer;
 use App\Models\Estimate;
 use App\Models\Invoice;
 use App\Rules\Gstin;
+use App\Support\BookYears;
 use App\Support\IndianStates;
 use Illuminate\Http\Response;
 use App\Support\DocumentNumber;
@@ -135,6 +136,8 @@ class SettingsController extends Controller
             'tech_app' => ['sometimes', 'array'],
             'tech_app.show_leave' => ['sometimes', 'boolean'],
             'tech_app.gst_bills' => ['sometimes', 'boolean'],
+            'books' => ['sometimes', 'array'],
+            'books.fy_start_month' => ['sometimes', 'integer', 'between:1,12'],
             'attendance' => ['sometimes', 'array'],
             'attendance.geofence' => ['sometimes', Rule::in(['off', 'flag', 'enforce'])],
             'attendance.geofence_technicians' => ['sometimes', 'boolean'],
@@ -184,6 +187,10 @@ class SettingsController extends Controller
             'photo_types.*.label.required' => 'Give every photo section a name.',
             'photo_types.*.label.distinct' => 'Two photo sections have the same name.',
         ]);
+        if (isset($data['books']['fy_start_month'])) {
+            $data['books']['fy_start_month'] = (int) $data['books']['fy_start_month'];
+            BookYears::assertStartMonth($tenant, $data['books']['fy_start_month'], 'books.fy_start_month');
+        }
         $merged = array_replace_recursive($tenant->mergedSettings(), $data);
         // A list is replaced whole: merging would bring back sections that were removed.
         $merged['photo_types'] = isset($data['photo_types']) ? $this->photoSections($data['photo_types'], [...$tenant->acceptedPhotoTypes(), ...array_keys($tenant->setting('photo_labels', []))]) : $tenant->photoTypes();

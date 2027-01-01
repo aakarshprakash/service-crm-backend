@@ -14,6 +14,7 @@ use App\Models\Payment;
 use App\Models\User;
 use App\Models\WalletEntry;
 use App\Support\Audit;
+use App\Support\BookYears;
 use App\Support\TenantContext;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
@@ -54,10 +55,10 @@ class OfficeDayCloseService
         return OfficeDayClose::orderByDesc('close_date')->first();
     }
 
-    /** The last day the office has closed (everything on or before it is locked), or null. */
+    /** The last locked day, or null: the office's last day close or the end of a closed financial year, whichever is later. */
     public function closedThrough(): ?string
     {
-        return OfficeDayClose::max('close_date');
+        return collect([OfficeDayClose::max('close_date'), BookYears::closedThrough(app(TenantContext::class)->tenant())])->filter()->max();
     }
 
     public function isLocked(string $date): bool
@@ -82,6 +83,10 @@ class OfficeDayCloseService
 
     public function lockedMessage(string $date): string
     {
+        $tenant = app(TenantContext::class)->tenant();
+        if (BookYears::isClosed($tenant, $date)) {
+            return BookYears::closedMessage($tenant, $date);
+        }
         $through = CarbonImmutable::parse($this->closedThrough())->format('j M Y');
         $day = CarbonImmutable::parse($date)->format('j M Y');
 
@@ -158,7 +163,7 @@ class OfficeDayCloseService
     {
         $existing = OfficeDayClose::with('closer:id,name')->whereDate('close_date', $date)->first();
         $latest = $this->latest();
-        $through = $latest?->close_date->toDateString();
+        $through = $this->closedThrough();
         $base = [
             'date' => $date,
             'closed_through' => $through,
@@ -176,7 +181,7 @@ class OfficeDayCloseService
         return $base + [
             'can_close' => true,
             'period_from' => $from,
-            'previous' => $latest ? ['date' => $through, 'counted_cash' => $latest->counted_cash] : null,
+            'previous' => $latest ? ['date' => $latest->close_date->toDateString(), 'counted_cash' => $latest->counted_cash] : null,
             'needs_opening' => $latest === null,
             'opening_cash' => $opening,
             'flows' => $flows,
@@ -235,6 +240,7 @@ class OfficeDayCloseService
                     ? 'This day is already closed.'
                     : 'Days up to '.$latest->close_date->format('j M Y').' are already closed. Close a later day.']);
             }
+            $this->assertYearOpen($date, 'date');
             if (! $latest && ! isset($data['opening_cash'])) {
                 throw ValidationException::withMessages(['opening_cash' => 'Enter the cash that was in the drawer before this day. Later closes start from your last count.']);
             }
@@ -270,9 +276,18 @@ class OfficeDayCloseService
             if (! $latest || $latest->id !== $close->id) {
                 throw ValidationException::withMessages(['close' => 'Only the latest office close can be reopened. Reopen '.$latest?->close_date->format('j M Y').' first.']);
             }
+            $this->assertYearOpen($close->close_date->toDateString(), 'close');
             Audit::log('reopened', $close, $close->only(['close_date', 'expected_cash', 'counted_cash', 'difference', 'remarks', 'closed_by']));
             $close->delete();
         });
+    }
+
+    /** A count posts its difference to the cash book, so a day in a closed financial year is neither closed nor reopened. */
+    private function assertYearOpen(string $date, string $field): void
+    {
+        if (BookYears::isClosed(app(TenantContext::class)->tenant(), $date)) {
+            throw ValidationException::withMessages([$field => $this->lockedMessage($date)]);
+        }
     }
 
     /** API shape of a close; `reopenable` is true for the latest one. */

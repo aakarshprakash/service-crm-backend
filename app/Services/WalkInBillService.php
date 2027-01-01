@@ -12,6 +12,7 @@ use App\Models\ServiceJob;
 use App\Models\Tenant;
 use App\Models\User;
 use App\Support\Audit;
+use App\Support\BookYears;
 use App\Support\DocumentNumber;
 use App\Support\LocalDay;
 use App\Support\Money;
@@ -131,7 +132,7 @@ class WalkInBillService
             // The day on the bill; not given, a job's bill is dated the day its visit was closed.
             $billedAt = CarbonImmutable::instance(! empty($data['invoice_date'])
                 ? LocalDay::at($data['invoice_date'], now(), $tenant->timezone)
-                : ($job ? $this->invoices->visitClosedAt($job) : null) ?? now());
+                : BookYears::openMoment($tenant, ($job ? $this->invoices->visitClosedAt($job) : null) ?? now()));
 
             $invoice = Invoice::create([
                 'job_id' => $job?->id,

@@ -4,13 +4,17 @@ namespace App\Models;
 
 use App\Models\Concerns\Auditable;
 use App\Models\Concerns\BelongsToTenant;
+use App\Models\Concerns\LockedByClosedYear;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 /** Money received without an invoice (manual income). It goes into the cash or bank book by its method. */
 class Income extends Model
 {
-    use Auditable, BelongsToTenant;
+    use Auditable, BelongsToTenant, LockedByClosedYear;
+
+    /** See LockedByClosedYear. */
+    private const YEAR_LOCK = ['date' => 'income_date', 'fields' => ['amount', 'payment_method', 'income_category_id']];
 
     public const METHODS = ['cash', 'upi', 'cheque', 'bank_transfer'];
 

@@ -13,6 +13,7 @@ use App\Models\Payslip;
 use App\Models\Tenant;
 use App\Models\User;
 use App\Support\Audit;
+use App\Support\BookYears;
 use App\Support\Money;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
@@ -353,6 +354,13 @@ class CashCloseService
             $latest = CashClose::where('technician_id', $close->technician_id)->orderByDesc('close_date')->orderByDesc('id')->first(['id', 'close_date']);
             if ($latest && $latest->id !== $close->id) {
                 throw ValidationException::withMessages(['cash_close' => 'Revert the later handover of '.$latest->close_date->format('j M Y').' first: it carries this day’s cash.']);
+            }
+            // A financial year is closed on its handovers being settled.
+            $tenant = Tenant::cached($close->tenant_id);
+            foreach ([$close->close_date, ...$close->deposits->pluck('deposit_date')] as $day) {
+                if (BookYears::isClosed($tenant, $day->toDateString())) {
+                    throw ValidationException::withMessages(['cash_close' => BookYears::closedMessage($tenant, $day->toDateString())]);
+                }
             }
             foreach ($close->deposits as $deposit) {
                 // Office cash counted and locked for that day would no longer add up.

@@ -4,12 +4,16 @@ namespace App\Models;
 
 use App\Models\Concerns\Auditable;
 use App\Models\Concerns\BelongsToTenant;
+use App\Models\Concerns\LockedByClosedYear;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class Expense extends Model
 {
-    use Auditable, BelongsToTenant;
+    use Auditable, BelongsToTenant, LockedByClosedYear;
+
+    /** See LockedByClosedYear. */
+    private const YEAR_LOCK = ['date' => 'expense_date', 'fields' => ['amount', 'payment_method', 'expense_category_id']];
 
     public const METHODS = ['cash', 'upi', 'cheque', 'bank_transfer'];
 

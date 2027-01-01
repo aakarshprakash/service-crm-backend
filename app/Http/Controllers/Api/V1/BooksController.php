@@ -166,7 +166,9 @@ class BooksController extends Controller
     public function updateYear(Request $request): JsonResponse
     {
         $data = $request->validate(['start_month' => ['required', 'integer', 'between:1,12']]);
-        $this->saveBooks(['fy_start_month' => $data['start_month']]);
+        $tenant = app(TenantContext::class)->tenant();
+        BookYears::assertStartMonth($tenant, (int) $data['start_month'], 'start_month');
+        BookYears::save($tenant, ['fy_start_month' => (int) $data['start_month']]);
 
         return $this->years();
     }
@@ -200,7 +202,7 @@ class BooksController extends Controller
         if ($last && $data['date'] <= $last['date']) {
             throw ValidationException::withMessages(['date' => 'Choose a date after '.CarbonImmutable::parse($last['date'])->format('j M Y').', when the earlier books start.']);
         }
-        $this->saveBooks(['opening_date' => $data['date'], 'opening_cash' => $data['cash'], 'opening_bank' => $data['bank'], 'previous' => $openings]);
+        BookYears::save($tenant, ['opening_date' => $data['date'], 'opening_cash' => $data['cash'], 'opening_bank' => $data['bank'], 'previous' => $openings]);
 
         return $this->ok(['date' => $data['date'], 'cash' => $data['cash'], 'bank' => $data['bank']], $startNew ? 'New books started. The earlier ones are kept.' : 'Opening balances saved.');
     }
@@ -208,22 +210,15 @@ class BooksController extends Controller
     /** Undo the last "start new books": the earlier opening balances carry on, as if it never happened. */
     public function undoOpening(): JsonResponse
     {
-        $openings = BookYears::openings(app(TenantContext::class)->tenant());
+        $tenant = app(TenantContext::class)->tenant();
+        $openings = BookYears::openings($tenant);
         abort_if(count($openings) < 2, 422, 'There are no earlier books to go back to.');
         $undone = array_pop($openings);
         app(OfficeDayCloseService::class)->assertOpen($undone['date'], 'date');
         $back = array_pop($openings);
-        $this->saveBooks(['opening_date' => $back['date'], 'opening_cash' => $back['cash'], 'opening_bank' => $back['bank'], 'previous' => $openings]);
+        BookYears::save($tenant, ['opening_date' => $back['date'], 'opening_cash' => $back['cash'], 'opening_bank' => $back['bank'], 'previous' => $openings]);
 
         return $this->ok($back, 'The earlier books carry on.');
-    }
-
-    private function saveBooks(array $changes): void
-    {
-        $tenant = app(TenantContext::class)->tenant();
-        $settings = $tenant->mergedSettings();
-        $settings['books'] = array_merge($settings['books'] ?? [], $changes);
-        $tenant->update(['settings' => $settings]);
     }
 
     public function transfers(Request $request): JsonResponse

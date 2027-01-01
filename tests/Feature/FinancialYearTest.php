@@ -153,11 +153,11 @@ class FinancialYearTest extends TestCase
 
     public function test_the_years_to_choose_from_follow_the_start_month(): void
     {
-        $this->assertSame([['label' => '2026-27', 'from' => '2026-04-01', 'to' => '2027-03-31', 'current' => true]], $this->read('years')['years']);
+        $this->assertSame([['label' => '2026-27', 'from' => '2026-04-01', 'to' => '2027-03-31', 'current' => true, 'closed' => false]], $this->read('years')['years']);
 
         $this->putJson('/api/v1/books/years', ['start_month' => 1])->assertOk()->assertJsonPath('data.start_month', 1)->assertJsonPath('data.years', [
-            ['label' => '2027', 'from' => '2027-01-01', 'to' => '2027-12-31', 'current' => true],
-            ['label' => '2026', 'from' => '2026-01-01', 'to' => '2026-12-31', 'current' => false],
+            ['label' => '2027', 'from' => '2027-01-01', 'to' => '2027-12-31', 'current' => true, 'closed' => false],
+            ['label' => '2026', 'from' => '2026-01-01', 'to' => '2026-12-31', 'current' => false, 'closed' => false],
         ]);
         $this->putJson('/api/v1/books/years', ['start_month' => 13])->assertStatus(422);
 

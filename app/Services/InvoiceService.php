@@ -12,6 +12,7 @@ use App\Models\UpiAccount;
 use App\Models\User;
 use App\Models\VisitCharge;
 use App\Support\Audit;
+use App\Support\BookYears;
 use App\Support\Gst;
 use App\Support\IndianStates;
 use App\Support\LocalDay;
@@ -53,7 +54,15 @@ class InvoiceService
                 $prebill = null;
             }
 
+            $tenant = Tenant::cached($job->tenant_id);
             $invoice = $prebill ?? $job->invoice()->lockForUpdate()->first();
+            if ($invoice && ! $prebill && BookYears::isClosed($tenant, ($invoice->generated_at ?? $invoice->created_at)->copy()->timezone($tenant->timezone)->toDateString())) {
+                // A bill in a closed financial year stays as it is: new charges go on a bill of their own.
+                if (! $charged) {
+                    return $invoice;
+                }
+                $newBill = true;
+            }
             $byOffice = (bool) $invoice?->items()->exists();
             if (! $charged && ! $prebill && (! $invoice || $byOffice)) {
                 return $invoice;
@@ -61,7 +70,6 @@ class InvoiceService
 
             // The office's own bill is never changed by a visit.
             if (! $invoice || $byOffice || ($newBill && $charged)) {
-                $tenant = Tenant::cached($job->tenant_id);
                 if ($isGst && ! $tenant->gstin) {
                     throw ValidationException::withMessages(['is_gst' => 'Add your GSTIN under Settings → Company to issue GST bills.']);
                 }
@@ -73,7 +81,7 @@ class InvoiceService
                     'invoice_number' => DocumentNumber::invoice($tenant, $gst),
                     'pay_token' => Str::random(48),
                     // The bill is dated the day the visit it bills was closed.
-                    'generated_at' => $unbilled->max('end_time') ?? now(),
+                    'generated_at' => BookYears::openMoment($tenant, $unbilled->max('end_time') ?? now()),
                     'is_gst' => $gst,
                     'prices_include_gst' => $pricesIncludeGst ?? $this->jobPricesIncludeGst($tenant),
                 ]);

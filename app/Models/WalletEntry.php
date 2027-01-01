@@ -4,13 +4,17 @@ namespace App\Models;
 
 use App\Models\Concerns\Auditable;
 use App\Models\Concerns\BelongsToTenant;
+use App\Models\Concerns\LockedByClosedYear;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 /** Money put into a technician's office wallet, or given back from it. See WalletService. */
 class WalletEntry extends Model
 {
-    use Auditable, BelongsToTenant;
+    use Auditable, BelongsToTenant, LockedByClosedYear;
+
+    /** See LockedByClosedYear. */
+    private const YEAR_LOCK = ['date' => 'entry_date', 'fields' => ['amount', 'method', 'type']];
 
     public const TYPES = ['topup', 'return'];
 
