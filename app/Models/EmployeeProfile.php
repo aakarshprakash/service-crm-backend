@@ -14,7 +14,7 @@ class EmployeeProfile extends Model
 
     protected $fillable = [
         'user_id', 'stage', 'employee_code', 'designation', 'department', 'employment_type', 'date_of_joining', 'probation_ends_on', 'date_of_leaving',
-        'monthly_salary', 'basic_salary', 'components', 'weekly_offs', 'shift_id', 'bank_name', 'bank_account', 'ifsc', 'pan', 'uan', 'esi_no',
+        'monthly_salary', 'basic_salary', 'components', 'weekly_offs', 'shift_id', 'track_attendance', 'bank_name', 'bank_account', 'ifsc', 'pan', 'uan', 'esi_no',
         'date_of_birth', 'personal_email', 'address', 'blood_group', 'emergency_name', 'emergency_relation', 'emergency_phone',
         'resigned_on', 'exit_type', 'exit_reason', 'checklist',
     ];
@@ -23,6 +23,7 @@ class EmployeeProfile extends Model
     {
         return [
             'date_of_joining' => 'date:Y-m-d',
+            'track_attendance' => 'boolean',
             'date_of_leaving' => 'date:Y-m-d',
             'date_of_birth' => 'date:Y-m-d',
             'probation_ends_on' => 'date:Y-m-d',

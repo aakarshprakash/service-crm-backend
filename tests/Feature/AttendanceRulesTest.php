@@ -113,7 +113,7 @@ class AttendanceRulesTest extends TestCase
     public function test_payroll_cuts_pay_for_late_days_and_pays_overtime(): void
     {
         $this->forgetGuards()->actingAsUser($this->ctx['admin'])->putJson("/api/v1/hr/employees/{$this->tech->id}", ['monthly_salary' => 3000000])->assertOk();
-        $this->rules(['late_count' => 3, 'late_cut_days' => 0.5, 'overtime_pay' => true, 'overtime_rate' => 1.5, 'overtime_after' => 30])->assertOk();
+        $this->rules(['late_count' => 3, 'late_cut_days' => 0.5, 'overtime_pay' => true, 'overtime_rate' => 1.5, 'overtime_after' => 30, 'overtime_approval' => false])->assertOk();
         foreach (['02', '03', '04', '05'] as $d) {
             $this->workDay("2026-11-$d", '09:30', '18:00'); // 30 min late, four times
         }

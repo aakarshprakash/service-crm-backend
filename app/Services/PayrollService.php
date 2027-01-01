@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Enums\Role;
+use App\Models\AttendanceRequest;
 use App\Models\EmployeeProfile;
 use App\Models\Expense;
 use App\Models\ExpenseCategory;
@@ -199,7 +200,7 @@ class PayrollService
      *
      * @return list<array{name: string, type: string, amount: int, rule: string}>
      */
-    private function ruleLines(Tenant $tenant, array $days, int $lateDays, int $gross, int $daysInMonth): array
+    private function ruleLines(Tenant $tenant, array $days, int $lateDays, int $gross, int $daysInMonth, array $approvedOvertime = []): array
     {
         $daily = $gross / $daysInMonth;
         $lines = [];
@@ -211,11 +212,16 @@ class PayrollService
         if ($tenant->setting('attendance.overtime_pay', false)) {
             $after = (int) $tenant->setting('attendance.overtime_after', 30);
             $rate = (float) $tenant->setting('attendance.overtime_rate', 1);
+            // With approval on, only the days the office approved count, up to the minutes it approved.
+            $approved = $tenant->setting('attendance.overtime_approval', true) ? $approvedOvertime : null;
             [$minutes, $amount] = [0, 0.0];
-            foreach ($days as $day) {
+            foreach ($days as $date => $day) {
                 $extra = $day['extra_minutes'] ?? 0;
                 $shift = $day['shift'] ?? null;
-                if ($extra <= 0 || $extra < $after || ! $shift) {
+                if ($approved !== null) {
+                    $extra = isset($approved[$date]) ? min($extra, $approved[$date]) : 0;
+                }
+                if ($extra <= 0 || ($extra < $after && ! ($day['off_day'] ?? false)) || ! $shift) {
                     continue;
                 }
                 // Hourly rate = a day's pay over the shift's length.
@@ -262,7 +268,11 @@ class PayrollService
             'other_deduction' => 0,
             'net_pay' => 0,
         ]);
-        $slip->setAdjustments($this->ruleLines($tenant, $days, $s['late_days'], $gross, $daysInMonth));
+        $month = CarbonImmutable::parse($run->month.'-01');
+        $approved = AttendanceRequest::where('user_id', $user->id)->where('kind', 'overtime')->where('status', 'approved')
+            ->whereBetween('date', [$month->toDateString(), $month->endOfMonth()->toDateString()])->get(['date', 'minutes'])
+            ->mapWithKeys(fn (AttendanceRequest $r) => [$r->date->toDateString() => (int) $r->minutes])->all();
+        $slip->setAdjustments($this->ruleLines($tenant, $days, $s['late_days'], $gross, $daysInMonth, $approved));
         $slip->recalculate();
 
         return $slip;

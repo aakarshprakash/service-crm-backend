@@ -14,10 +14,13 @@ use App\Models\SalaryRevision;
 use App\Models\User;
 use App\Services\EmployeeService;
 use App\Services\LeaveService;
+use App\Services\Reports\ReportExporter;
+use App\Services\Reports\ReportResult;
 use App\Support\TenantContext;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -36,6 +39,62 @@ class EmployeeController extends Controller
 
     public function index(Request $request): JsonResponse
     {
+        [$base, $inStage] = $this->listQuery($request);
+        $users = $base()->with(['branch:id,name', 'employeeProfile'])
+            ->when($request->filled('stage'), fn ($q) => $inStage($q, (string) $request->string('stage')))
+            ->orderBy('name')->paginate($this->perPage($request, 50));
+
+        $advances = SalaryAdvance::whereIn('user_id', collect($users->items())->pluck('id'))->owed()->get()->groupBy('user_id')->map->sum('outstanding');
+        $expiring = $this->employees->expiringDocuments();
+        $names = User::inTenant()->whereIn('id', $expiring->pluck('user_id'))->pluck('name', 'id');
+
+        return $this->paginated($users, fn (User $u) => [
+            'id' => $u->id, 'name' => $u->name, 'email' => $u->email, 'phone' => $u->phone, 'role' => $u->role->value,
+            'status' => $u->status, 'branch' => $u->branch?->name, 'profile' => $u->employeeProfile,
+            'stage' => $this->stageOf($u), 'advance_outstanding' => (int) ($advances[$u->id] ?? 0),
+        ], [
+            'stages' => collect(self::STAGES)->mapWithKeys(fn ($s) => [$s => $inStage($base(), $s)->count()]),
+            'expiring_documents' => $expiring->map(fn (EmployeeDocument $d) => ['user_id' => $d->user_id, 'name' => $names[$d->user_id] ?? '', 'type_label' => $d->type_label, 'expires_on' => $d->expires_on->toDateString()])->values(),
+        ]);
+    }
+
+    /** The employee list as Excel or PDF, with the same search and filters as the screen. */
+    public function export(Request $request, ReportExporter $exporter): Response
+    {
+        $format = $request->validate(['format' => ['required', Rule::in(['xlsx', 'pdf'])]])['format'];
+        [$base, $inStage] = $this->listQuery($request);
+        $users = $base()->with(['branch:id,name', 'employeeProfile'])
+            ->when($request->filled('stage'), fn ($q) => $inStage($q, (string) $request->string('stage')))
+            ->orderBy('name')->limit(2000)->get();
+        $tenant = app(TenantContext::class)->tenant();
+
+        $result = new ReportResult([
+            'code' => ['Code'], 'name' => ['Name'], 'role' => ['Role'], 'designation' => ['Designation'], 'department' => ['Department'],
+            'branch' => ['Branch'], 'phone' => ['Phone'], 'joined' => ['Joined', 'date'], 'stage' => ['Stage'], 'salary' => ['Monthly salary', 'money'],
+        ], $users->map(fn (User $u) => [
+            'code' => $u->employeeProfile?->employee_code, 'name' => $u->name, 'role' => str($u->role->value)->replace('_', ' ')->title()->toString(),
+            'designation' => $u->employeeProfile?->designation, 'department' => $u->employeeProfile?->department, 'branch' => $u->branch?->name,
+            'phone' => $u->phone, 'joined' => $u->employeeProfile?->date_of_joining?->toDateString(), 'stage' => ucfirst($this->stageOf($u)),
+            'salary' => $u->employeeProfile?->monthly_salary ?: null,
+        ])->all());
+        $result->title = 'Employees';
+        $result->subtitle = $users->count().' people'.($request->filled('stage') ? ' · '.$request->string('stage') : '');
+
+        return response($exporter->render($result, $tenant, $format), 200, [
+            'Content-Type' => $format === 'xlsx' ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'application/pdf',
+            'Content-Disposition' => 'attachment; filename="'.$exporter->filename($result, $format).'"',
+            'Cache-Control' => 'no-store, private',
+        ]);
+    }
+
+    private function stageOf(User $u): string
+    {
+        return $u->status === 'inactive' ? 'exited' : ($u->employeeProfile?->stage ?? 'active');
+    }
+
+    /** @return array{0: \Closure, 1: \Closure} the list's base query (search, role) and its stage filter */
+    private function listQuery(Request $request): array
+    {
         $request->validate(['stage' => ['nullable', Rule::in([...self::STAGES, 'current'])]]);
         $this->employees->applyDue();
         // Someone with no HR details yet counts as a current employee, unless their login is already switched off.
@@ -49,23 +108,8 @@ class EmployeeController extends Controller
             ->when($request->filled('search'), fn ($q) => $q->where(fn ($w) => $w->where('name', 'like', $like = $this->like($request->string('search')))
                 ->orWhere('phone', 'like', $like)->orWhereHas('employeeProfile', fn ($p) => $p->where('employee_code', 'like', $like)->orWhere('designation', 'like', $like))))
             ->when($request->filled('role'), fn ($q) => $q->where('role', $request->string('role')));
-        $users = $base()->with(['branch:id,name', 'employeeProfile'])
-            ->when($request->filled('stage'), fn ($q) => $inStage($q, (string) $request->string('stage')))
-            ->orderBy('name')->paginate($this->perPage($request, 50));
 
-        $advances = SalaryAdvance::whereIn('user_id', collect($users->items())->pluck('id'))->owed()->get()->groupBy('user_id')->map->sum('outstanding');
-        $expiring = $this->employees->expiringDocuments();
-        $names = User::inTenant()->whereIn('id', $expiring->pluck('user_id'))->pluck('name', 'id');
-
-        return $this->paginated($users, fn (User $u) => [
-            'id' => $u->id, 'name' => $u->name, 'email' => $u->email, 'phone' => $u->phone, 'role' => $u->role->value,
-            'status' => $u->status, 'branch' => $u->branch?->name, 'profile' => $u->employeeProfile,
-            'stage' => $u->status === 'inactive' ? 'exited' : ($u->employeeProfile?->stage ?? 'active'), 'advance_outstanding' => (int) ($advances[$u->id] ?? 0),
-        ], [
-            'monthly_payroll' => (int) EmployeeProfile::where('stage', '!=', 'exited')->sum('monthly_salary'),
-            'stages' => collect(self::STAGES)->mapWithKeys(fn ($s) => [$s => $inStage($base(), $s)->count()]),
-            'expiring_documents' => $expiring->map(fn (EmployeeDocument $d) => ['user_id' => $d->user_id, 'name' => $names[$d->user_id] ?? '', 'type_label' => $d->type_label, 'expires_on' => $d->expires_on->toDateString()])->values(),
-        ]);
+        return [$base, $inStage];
     }
 
     public function show(int $userId): JsonResponse
@@ -125,6 +169,7 @@ class EmployeeController extends Controller
             'components.*.name' => ['required', 'string', 'max:60'],
             'components.*.type' => ['required', Rule::in(['earning', 'deduction'])],
             'components.*.amount' => ['required', 'integer', 'min:0', 'max:100000000'],
+            'track_attendance' => ['sometimes', 'boolean'],
             'weekly_offs' => ['nullable', 'array', 'max:6'],
             'weekly_offs.*' => ['integer', 'between:1,7'],
             'shift_id' => ['nullable', 'integer', Rule::exists('shifts', 'id')->where('tenant_id', $tenant->id)],

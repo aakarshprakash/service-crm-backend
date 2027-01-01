@@ -54,6 +54,9 @@ class Tenant extends Model
         'strict_cash_close' => true,
         'customer_portal' => true,
         'tutorial_mode' => false,
+        // Web app only: sign out after this many minutes with no mouse or keyboard use; 0 = never.
+        // The mobile apps are not affected (technicians stay signed in on the road).
+        'idle_timeout_minutes' => 15,
         'auto_assign_max_jobs' => 10,
         'auto_assign_on_duty_only' => false,
         // Customer sign-off: when on, a visit can only be completed after the customer signs.
@@ -87,10 +90,13 @@ class Tenant extends Model
         // late_count: every this many late days in a month cut late_cut_days (0.5 | 1) of pay; 0 = off.
         // half_day_below / absent_below: hours worked under which a punched working day counts as a half day / absent; null = off.
         // overtime_pay: pay time past the shift at overtime_rate × the hourly rate, on days with at least overtime_after extra minutes.
+        // overtime_approval: overtime (and work on a day off) is paid only for days the office approved.
+        // off_day_punch: allow | block punching in on weekly offs and holidays; off_day_technicians lets technicians punch anyway.
         'attendance' => [
             'geofence' => 'off', 'geofence_technicians' => false, 'require_location' => false, 'auto_punch_out_at' => null,
             'late_count' => 0, 'late_cut_days' => 0.5, 'half_day_below' => null, 'absent_below' => null,
-            'overtime_pay' => false, 'overtime_rate' => 1, 'overtime_after' => 30,
+            'overtime_pay' => false, 'overtime_rate' => 1, 'overtime_after' => 30, 'overtime_approval' => true,
+            'off_day_punch' => 'allow', 'off_day_technicians' => true,
         ],
         // GST (applies once the company GSTIN is set). Prices are GST-inclusive; rates in %.
         // job_bills / walkin_bills: whether a new bill starts as a GST or non-GST bill. Each bill can still be changed.
