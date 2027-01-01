@@ -447,7 +447,7 @@ class LedgerService
         // The office's own end-of-day count for each day, and how far the office has closed (those days are locked).
         $dayCloses = app(OfficeDayCloseService::class);
         $latestClose = $dayCloses->latest();
-        $closedThrough = $latestClose?->close_date->format('Y-m-d');
+        $closedThrough = $dayCloses->closedThrough();
         $closes = OfficeDayClose::with('closer:id,name')->whereBetween('close_date', [$from, $to])->get()
             ->keyBy(fn (OfficeDayClose $c) => $c->close_date->format('Y-m-d'))
             ->map(fn (OfficeDayClose $c) => $dayCloses->present($c, $latestClose));

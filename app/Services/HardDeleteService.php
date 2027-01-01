@@ -15,6 +15,7 @@ use App\Models\ServiceJob;
 use App\Models\Tenant;
 use App\Models\User;
 use App\Support\Audit;
+use App\Support\BookYears;
 use App\Support\TenantContext;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -127,13 +128,14 @@ class HardDeleteService
                 ...$this->paymentWarnings($payments),
                 $job->follow_ups_count ? 'Its follow-up jobs stay, without the link to this job.' : null,
             ])),
-            'blocked' => null,
+            'blocked' => $this->closedYear($job->invoices, $payments),
         ];
     }
 
     private function deleteJob(ServiceJob $job, User $by): string
     {
         $job->load(['visits:id,job_id,technician_id', 'images', 'voiceNotes', 'invoices.payments', 'inventoryUsage']);
+        $this->refuse($this->closedYear($job->invoices, $job->invoices->flatMap->payments));
         $technicians = $job->visits->pluck('technician_id', 'id');
 
         foreach ($job->inventoryUsage as $usage) {
@@ -214,7 +216,7 @@ class HardDeleteService
                 $invoice->payments->count() ? $this->count($invoice->payments->count(), 'receipt').' ('.$this->money((int) $invoice->payments->where('status', 'success')->sum('amount')).')' : null,
             ])),
             'warnings' => [...$this->paymentWarnings($invoice->payments), 'The bill number is not reused: your numbering will have a gap.'],
-            'blocked' => $invoice->job_id ? 'This invoice belongs to a job. Delete the job to remove it.' : null,
+            'blocked' => $invoice->job_id ? 'This invoice belongs to a job. Delete the job to remove it.' : $this->closedYear([$invoice], $invoice->payments),
         ];
     }
 
@@ -224,6 +226,7 @@ class HardDeleteService
             throw ValidationException::withMessages(['hard_delete' => 'This invoice belongs to a job. Delete the job to remove it.']);
         }
         $invoice->load('payments');
+        $this->refuse($this->closedYear([$invoice], $invoice->payments));
         // Parts sold on the bill go back to the branch they were sold from (net of any returned when it was edited).
         $this->inventory->returnInvoiceSales($invoice->id, "Bill {$invoice->invoice_number} deleted", $by->id);
         foreach ($invoice->payments as $payment) {
@@ -250,12 +253,13 @@ class HardDeleteService
                 "Invoice {$payment->invoice?->invoice_number} goes back to owing this amount",
             ],
             'warnings' => [...$this->paymentWarnings(collect([$payment])), 'The receipt number is not reused: your numbering will have a gap.'],
-            'blocked' => null,
+            'blocked' => $this->closedYear([], [$payment]),
         ];
     }
 
     private function deletePayment(Payment $payment, User $by): string
     {
+        $this->refuse($this->closedYear([], [$payment]));
         $invoice = Invoice::lockForUpdate()->find($payment->invoice_id);
         $this->takeOutOfCashClose($payment);
         Audit::log('hard_deleted', $payment, $payment->only(['receipt_number', 'invoice_id', 'amount', 'method', 'paid_at', 'collected_by']));
@@ -279,7 +283,7 @@ class HardDeleteService
                 $claim ? 'The staff expense claim it was approved from' : null,
             ])),
             'warnings' => array_values($this->closedDayWarning($expense->expense_date->toDateString())),
-            'blocked' => $expense->salaryLock(),
+            'blocked' => $expense->salaryLock() ?? $this->closedYearOn($expense->expense_date->toDateString()),
         ];
     }
 
@@ -311,15 +315,13 @@ class HardDeleteService
             'confirm' => 'DELETE',
             'lines' => ['Income of '.$this->money($income->amount).' on '.$income->income_date->format('j M Y').($income->received_from ? " from {$income->received_from}" : '')],
             'warnings' => array_values($this->closedDayWarning($income->income_date->toDateString())),
-            'blocked' => $income->salaryLock(),
+            'blocked' => $income->salaryLock() ?? $this->closedYearOn($income->income_date->toDateString()),
         ];
     }
 
     private function deleteIncome(Income $income, User $by): string
     {
-        if ($lock = $income->salaryLock()) {
-            throw ValidationException::withMessages(['hard_delete' => $lock]);
-        }
+        $this->refuse($this->incomePreview($income)['blocked']);
         Audit::log('hard_deleted', $income, $income->only(['income_date', 'amount', 'payment_method', 'received_from', 'income_category_id']));
         $income->delete();
 
@@ -384,6 +386,30 @@ class HardDeleteService
         }
 
         return array_values($warnings);
+    }
+
+    private function refuse(?string $blocked): void
+    {
+        if ($blocked) {
+            throw ValidationException::withMessages(['hard_delete' => $blocked]);
+        }
+    }
+
+    /** Why these can't go: one is dated in a closed financial year. (A job's bills and receipts are removed by the database, past the models' own check.) */
+    private function closedYear(iterable $invoices, iterable $payments): ?string
+    {
+        $tz = app(TenantContext::class)->tenant()->timezone;
+
+        return collect($invoices)->map(fn (Invoice $i) => $i->generated_at ?? $i->created_at)
+            ->concat(collect($payments)->where('status', 'success')->map(fn (Payment $p) => $p->paid_at))
+            ->filter()->map(fn ($at) => $this->closedYearOn($at->copy()->timezone($tz)->toDateString()))->filter()->first();
+    }
+
+    private function closedYearOn(string $day): ?string
+    {
+        $tenant = app(TenantContext::class)->tenant();
+
+        return BookYears::isClosed($tenant, $day) ? BookYears::closedMessage($tenant, $day) : null;
     }
 
     /** @return array<string, string> */

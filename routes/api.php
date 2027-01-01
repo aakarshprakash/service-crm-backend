@@ -5,6 +5,7 @@ use App\Http\Controllers\Api\V1\Admin\PlatformController;
 use App\Http\Controllers\Api\V1\AssetController;
 use App\Http\Controllers\Api\V1\BooksController;
 use App\Http\Controllers\Api\V1\BrandSpareController;
+use App\Http\Controllers\Api\V1\FinancialYearController;
 use App\Http\Controllers\Api\V1\SpareBulkController;
 use App\Http\Controllers\Api\V1\SpareFileController;
 use App\Http\Controllers\Api\V1\EmployeeController;
@@ -335,6 +336,7 @@ Route::prefix('v1')->group(function () {
         Route::middleware('can:accounts.view')->group(function () {
             Route::get('books/summary', [BooksController::class, 'summary']);
             Route::get('books/years', [BooksController::class, 'years']);
+            Route::get('books/financial-years', [FinancialYearController::class, 'index']);
             Route::get('books/day-book', [BooksController::class, 'dayBook']);
             Route::get('books/overview', [BooksController::class, 'overview']);
             Route::get('books/ledger', [BooksController::class, 'ledger']);
@@ -353,6 +355,13 @@ Route::prefix('v1')->group(function () {
             Route::post('books/transfers', [BooksController::class, 'storeTransfer']);
             Route::delete('books/transfers/{id}', [BooksController::class, 'destroyTransfer'])->whereNumber('id');
         });
+        // Closing a financial year locks everything in it; only an admin reopens one.
+        Route::middleware('can:books.close')->group(function () {
+            Route::get('books/financial-years/check', [FinancialYearController::class, 'check']);
+            Route::post('books/financial-years/close', [FinancialYearController::class, 'close']);
+            Route::put('books/financial-years/opening', [FinancialYearController::class, 'opening']);
+        });
+        Route::post('books/financial-years/reopen', [FinancialYearController::class, 'reopen'])->middleware('can:books.reopen');
         // The office's end-of-day cash count, which locks the office's entries up to that day.
         Route::get('books/day-close', [OfficeDayCloseController::class, 'show'])->middleware('can:accounts.view');
         Route::post('books/day-close', [OfficeDayCloseController::class, 'store'])->middleware('can:books.close');

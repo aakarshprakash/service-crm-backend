@@ -4,6 +4,7 @@ namespace App\Models;
 
 use App\Models\Concerns\Auditable;
 use App\Models\Concerns\BelongsToTenant;
+use App\Models\Concerns\LockedByClosedYear;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
@@ -13,7 +14,10 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  */
 class CashAdvance extends Model
 {
-    use Auditable, BelongsToTenant;
+    use Auditable, BelongsToTenant, LockedByClosedYear;
+
+    /** See LockedByClosedYear. */
+    private const YEAR_LOCK = ['date' => 'given_on', 'fields' => ['amount', 'method']];
 
     public const METHODS = ['cash', 'upi', 'bank_transfer', 'cheque'];
 
