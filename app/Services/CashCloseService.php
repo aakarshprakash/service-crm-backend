@@ -31,6 +31,7 @@ use Illuminate\Validation\ValidationException;
  * paid from collected cash (not rejected) are deducted from what must be handed over.
  * A technician may submit with claims still pending, but the office decides them first:
  * it cannot close on their behalf, or verify the handover, while one is undecided.
+ * The office's own totals (cashHeldFor) count such cash as still with the technician until the claim is approved.
  * What a technician's office wallet pays (WalletService) is shown with the day but is never part of the handover.
  */
 class CashCloseService
@@ -445,8 +446,11 @@ class CashCloseService
         });
     }
 
-    /** Running cash-in-hand ledger for a technician (FR-15.5). */
-    public function ledger(User $technician): array
+    /**
+     * Running cash-in-hand ledger for a technician (FR-15.5). For the office ($approvedOnly) claims still waiting for
+     * approval are left out.
+     */
+    public function ledger(User $technician, bool $approvedOnly = false): array
     {
         $entries = collect();
         $payments = Payment::where('collected_by', $technician->id)->where('status', 'success')
@@ -457,7 +461,8 @@ class CashCloseService
         foreach (CashClose::where('technician_id', $technician->id)->where('discrepancy_amount', '!=', 0)->get() as $c) {
             $entries->push(['date' => $c->verified_at, 'type' => 'discrepancy', 'description' => 'Discrepancy on '.$c->close_date->toDateString().': '.$c->discrepancy_remarks, 'amount' => $c->discrepancy_amount]);
         }
-        $claims = $this->cashClaims()->where('user_id', $technician->id)->with('category:id,name')->get();
+        $claims = $this->cashClaims()->where('user_id', $technician->id)->when($approvedOnly, fn ($q) => $q->where('status', 'approved'))
+            ->with('category:id,name')->get();
         foreach ($claims as $c) {
             $entries->push(['date' => $c->created_at, 'type' => 'expense', 'description' => 'Expense · '.$c->category?->name.($c->status === 'pending' ? ' (pending approval)' : ''), 'amount' => -$c->cashPart()]);
         }
@@ -520,6 +525,25 @@ class CashCloseService
         return $ids->mapWithKeys(fn (int $id) => [
             $id => (int) ($closes[$id] ?? 0) - (int) ($deposited[$id] ?? 0) + (int) ($unclosed[$id] ?? 0) + (int) ($advanced[$id] ?? 0) - (int) ($entered[$id] ?? 0) - (int) ($spent[$id] ?? 0),
         ])->all();
+    }
+
+    /**
+     * Cash each technician still holds by the office's books: an expense they claimed counts once it is approved, as
+     * in the cash book. cashInHandFor() is what they can hand over: waiting claims are already off it.
+     *
+     * @param  iterable<int>  $technicianIds
+     * @return array<int, int> technician id => paise
+     */
+    public function cashHeldFor(iterable $technicianIds): array
+    {
+        $held = $this->cashInHandFor($technicianIds);
+        $waiting = $this->cashClaims()->whereIn('user_id', array_keys($held))->where('status', 'pending')
+            ->groupBy('user_id')->selectRaw('user_id, SUM(amount - wallet_amount) as total')->pluck('total', 'user_id');
+        foreach ($waiting as $id => $amount) {
+            $held[$id] += (int) $amount;
+        }
+
+        return $held;
     }
 
     private function recalculate(CashClose $close): void

@@ -52,7 +52,8 @@ class BooksController extends Controller
         $lastStart = $now->startOfMonth()->subMonth();
         $last = $this->books->summary($lastStart->toDateString(), $lastStart->endOfMonth()->toDateString(), $tenant->timezone);
         $receivables = $ledger->receivables();
-        $withTechnicians = array_sum($cash->cashInHandFor(User::inTenant()->technicians()->where('status', 'active')->pluck('id')));
+        // By approved expenses, like the cash book: a waiting claim must not look like cash in the office.
+        $withTechnicians = array_sum($cash->cashHeldFor(User::inTenant()->technicians()->where('status', 'active')->pluck('id')));
         $inWallets = $wallet->total();
         // Newest 8 entries of the last 30 days (the whole window is read, so a busy month can't push them out).
         $recent = array_slice(array_reverse($this->books->dayBook($now->subDays(30)->toDateString(), $now->toDateString(), $tenant->timezone)), 0, 8);
