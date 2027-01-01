@@ -60,6 +60,7 @@ class Tenant extends Model
         'auto_assign_max_jobs' => 10,
         'auto_assign_on_duty_only' => false,
         // Customer sign-off: when on, a visit can only be completed after the customer signs.
+        // require_voice_on_pending: a visit can only be left as Pending with at least one voice note on it.
         // require_punch_in: technicians must be punched in (on duty) to start a visit.
         // age_*: from how many days an unfinished job shows amber, orange ("old") and red in the Jobs list.
         // resume_needs_approval: a job a technician left pending / part pending waits for the office before the next visit.
@@ -69,7 +70,7 @@ class Tenant extends Model
         // approvals_alert: the sidebar's Approvals item glows red while more than 3 jobs wait for a decision.
         // manual_status: the office may set a job's status itself (e.g. complete it), with a reason.
         'jobs' => [
-            'require_signature' => false, 'require_punch_in' => true, 'age_warning' => 3, 'age_old' => 7, 'age_critical' => 14,
+            'require_signature' => false, 'require_voice_on_pending' => false, 'require_punch_in' => true, 'age_warning' => 3, 'age_old' => 7, 'age_critical' => 14,
             'resume_needs_approval' => true, 'auto_close_visits_at' => null, 'tech_hide_closed_after_days' => 2,
             'tech_keep_until_feedback' => true, 'manual_status' => false, 'approvals_alert' => true,
             // blink_unassigned: jobs with no technician blink in the Jobs list.

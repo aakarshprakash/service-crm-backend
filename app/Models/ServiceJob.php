@@ -234,8 +234,11 @@ class ServiceJob extends Model
         $units = CustomerProduct::query()->select('id')->where(fn ($p) => $p->where('serial_no', 'like', $like)
             ->orWhere('outdoor_serial_no', 'like', $like)
             ->orWhere('model_no', 'like', $like));
+        // A spare part ordered for the job, by its part code (with or without separators).
+        $parts = JobPart::query()->select('job_id')->whereNotNull('part_code')->where(fn ($p) => $p->where('part_code', 'like', $like)
+            ->when($compact !== '', fn ($w) => $w->orWhereRaw($bare('part_code'), [$escape($compact)])));
 
-        return $query->where(function (Builder $q) use ($like, $compact, $escape, $bare, $customers, $units) {
+        return $query->where(function (Builder $q) use ($like, $compact, $escape, $bare, $customers, $units, $parts) {
             $q->where($q->qualifyColumn('crm_call_id'), 'like', $like)
                 ->when($compact !== '', fn ($w) => $w->orWhereRaw($bare($q->qualifyColumn('crm_call_id')), [$escape($compact)]))
                 // The brand's complaint number (External CRM call ID), the same way.
@@ -244,7 +247,8 @@ class ServiceJob extends Model
                 ->orWhere($q->qualifyColumn('product_category'), 'like', $like)
                 ->orWhere($q->qualifyColumn('customer_satisfaction_code'), 'like', $like)
                 ->orWhereIn($q->qualifyColumn('customer_id'), $customers)
-                ->orWhereIn($q->qualifyColumn('customer_product_id'), $units);
+                ->orWhereIn($q->qualifyColumn('customer_product_id'), $units)
+                ->orWhereIn($q->qualifyColumn('id'), $parts);
         });
     }
 

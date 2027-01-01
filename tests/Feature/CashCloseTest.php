@@ -180,6 +180,34 @@ class CashCloseTest extends TestCase
         Carbon::setTestNow();
     }
 
+    /** "Today": every handover of today whatever its state, plus older ones still waiting to be checked. */
+    public function test_the_today_filter_shows_todays_handovers_and_older_ones_waiting(): void
+    {
+        $close = function (User $tech, int $amount) {
+            $this->tech = $tech;
+            $this->collect($amount, 'cash', $amount);
+
+            return $this->actingAsUser($tech)->postJson('/api/v1/accounts/cash-close', ['date' => $this->today(), 'amount_confirmed' => $amount])->assertCreated()->json('data.id');
+        };
+        $ravi = $this->tech;
+        $anil = $this->makeUser($this->tenant, Role::Technician);
+
+        Carbon::setTestNow(now()->subDays(3));
+        $checkedLongAgo = $close($ravi, 10000);
+        $this->actingAsUser($this->accountant)->patchJson("/api/v1/accounts/cash-close/{$checkedLongAgo}/verify", ['amount_verified' => 10000])->assertOk();
+        Carbon::setTestNow(now()->addDays(2));
+        $waitingSinceYesterday = $close($anil, 20000);
+        Carbon::setTestNow();
+        $checkedToday = $close($this->makeUser($this->tenant, Role::Technician), 30000);
+        $this->actingAsUser($this->accountant)->patchJson("/api/v1/accounts/cash-close/{$checkedToday}/verify", ['amount_verified' => 30000])->assertOk();
+
+        $ids = collect($this->getJson('/api/v1/accounts/cash-close?status=today')->assertOk()->json('data'))->pluck('id')->sort()->values()->all();
+        $this->assertSame(collect([$waitingSinceYesterday, $checkedToday])->sort()->values()->all(), $ids);
+        // The other filters are as they were.
+        $this->assertCount(3, $this->getJson('/api/v1/accounts/cash-close')->json('data'));
+        $this->assertSame([$waitingSinceYesterday], collect($this->getJson('/api/v1/accounts/cash-close?status=submitted')->json('data'))->pluck('id')->all());
+    }
+
     public function test_an_older_day_checked_after_the_later_one_is_settled_by_it(): void
     {
         // Two days handed over, neither checked yet: the second carries the first day's cash.

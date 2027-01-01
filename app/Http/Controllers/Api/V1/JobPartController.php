@@ -44,6 +44,8 @@ class JobPartController extends Controller
         $qty = ['nullable', 'numeric', 'min:0', 'max:99999'];
         $data = $request->validate([
             'part_name' => ['required', 'string', 'max:150'],
+            // The brand's or supplier's code; the job search finds the job by it.
+            'part_code' => ['nullable', 'string', 'max:60'],
             // Left out, it is worked out from the quantities.
             'status' => ['nullable', Rule::in(JobPart::STATUSES)],
             'coverage' => ['nullable', Rule::in(JobPart::COVERAGES)],
@@ -59,8 +61,11 @@ class JobPartController extends Controller
             'reference' => ['nullable', 'string', 'max:100'],
         ], ['part_name.required' => 'Write which part is needed.']);
         $data['part_name'] = trim($data['part_name']);
+        if (array_key_exists('part_code', $data)) {
+            $data['part_code'] = trim((string) $data['part_code']) ?: null;
+        }
 
-        // Coverage and cost are left as they are when not sent: older Servon Manager apps don't have those fields.
+        // Coverage, cost and part code are left as they are when not sent: older Servon Manager apps don't have those fields.
         return $data + array_fill_keys(['status', 'quantity_needed', 'quantity_ordered', 'quantity_received', 'ordered_on', 'expected_on', 'received_on', 'supplier', 'reference'], null);
     }
 }

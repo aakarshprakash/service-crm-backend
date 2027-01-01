@@ -25,7 +25,7 @@ class JobPart extends Model
     public const COVERAGES = ['warranty', 'non_warranty'];
 
     protected $fillable = [
-        'job_id', 'part_name', 'status', 'coverage', 'quantity_needed', 'quantity_ordered', 'quantity_received', 'cost',
+        'job_id', 'part_name', 'part_code', 'status', 'coverage', 'quantity_needed', 'quantity_ordered', 'quantity_received', 'cost',
         'ordered_on', 'expected_on', 'received_on', 'supplier', 'reference', 'created_by',
     ];
 

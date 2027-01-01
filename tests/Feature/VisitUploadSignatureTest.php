@@ -127,6 +127,32 @@ class VisitUploadSignatureTest extends TestCase
         $this->postJson("/api/v1/visits/{$visitId}/complete", $payload)->assertOk();
     }
 
+    public function test_company_can_require_a_voice_note_to_leave_a_job_pending(): void
+    {
+        Storage::fake('private');
+        [$tenant, , $visitId] = $this->startVisit();
+        $pending = ['status' => 'pending', 'service_summary' => 'Customer will call back'];
+
+        // Off by default; the apps are told when it is on.
+        $tech = \App\Models\User::withoutGlobalScopes()->findOrFail($this->inTenant($tenant, fn () => \App\Models\JobVisit::findOrFail($visitId)->technician_id));
+        $token = $tech->createToken('app')->plainTextToken;
+        $this->forgetGuards()->withToken($token)->getJson('/api/v1/auth/me')->assertOk()->assertJsonPath('data.user.tenant.require_voice_on_pending', false);
+        $tenant->update(['settings' => array_replace_recursive($tenant->mergedSettings(), ['jobs' => ['require_voice_on_pending' => true]])]);
+        $this->forgetGuards()->withToken($token)->getJson('/api/v1/auth/me')->assertJsonPath('data.user.tenant.require_voice_on_pending', true);
+
+        $this->forgetGuards()->withToken($token)->postJson("/api/v1/visits/{$visitId}/complete", $pending)->assertStatus(422)->assertJsonValidationErrors('voice');
+        $this->postJson("/api/v1/visits/{$visitId}/voice-notes", ['audio' => UploadedFile::fake()->create('note.m4a', 120, 'audio/mp4'), 'duration' => 14])->assertCreated();
+        $this->postJson("/api/v1/visits/{$visitId}/complete", $pending)->assertOk();
+    }
+
+    public function test_a_voice_note_is_not_needed_for_other_results(): void
+    {
+        Storage::fake('private');
+        [$tenant, , $visitId] = $this->startVisit();
+        $tenant->update(['settings' => array_replace_recursive($tenant->mergedSettings(), ['jobs' => ['require_voice_on_pending' => true]])]);
+        $this->postJson("/api/v1/visits/{$visitId}/complete", ['status' => 'part_pending', 'service_summary' => 'Needs a PCB'])->assertOk();
+    }
+
     public function test_admin_can_toggle_require_signature_setting(): void
     {
         ['tenant' => $tenant] = $this->makeTenant();
