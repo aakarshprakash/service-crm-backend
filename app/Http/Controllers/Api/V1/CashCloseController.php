@@ -136,7 +136,7 @@ class CashCloseController extends Controller
     /** Running cash-in-hand ledger per technician (FR-15.5). */
     public function ledger(Request $request): JsonResponse
     {
-        return $this->ok($this->cash->ledger($this->technician($request)));
+        return $this->ok($this->cash->ledger($this->technician($request), approvedOnly: ! $request->user()->isTechnician()));
     }
 
     /** Cash in hand for every technician (accounts overview). */
@@ -144,8 +144,8 @@ class CashCloseController extends Controller
     {
         $technicians = User::inTenant()->technicians()->where('status', '!=', 'invited')->with('branch:id,name')->orderBy('name')->get();
         // Everyone's cash and latest close in a few queries, not several per technician.
-        $holding = $this->cash->cashInHandFor($technicians->pluck('id'));
         $ids = $technicians->pluck('id');
+        $holding = $this->cash->cashHeldFor($ids);
         $wallets = $wallet->balances($ids);
         $newest = CashClose::query()->toBase()->whereIn('technician_id', $ids)->groupBy('technician_id')->selectRaw('technician_id, MAX(close_date) as close_date');
         $lastClose = CashClose::query()
@@ -153,6 +153,7 @@ class CashCloseController extends Controller
             ->get(['cash_closes.id', 'cash_closes.technician_id', 'cash_closes.close_date', 'cash_closes.status'])->keyBy('technician_id');
         $rows = $technicians->map(fn (User $t) => [
             'technician' => ['id' => $t->id, 'name' => $t->name, 'branch' => $t->branch?->name],
+            // An expense they claimed comes off once it is approved.
             'cash_in_hand' => $holding[$t->id] ?? 0,
             // Their office wallet, apart from the cash they hand over. Null: they never had one.
             'wallet' => $wallets[$t->id] ?? null,

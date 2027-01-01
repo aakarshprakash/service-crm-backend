@@ -307,6 +307,40 @@ class CashCloseTest extends TestCase
         $this->getJson($url)->assertJsonPath('data.expected_in_hand', 183000)->assertJsonPath('data.expenses', 27000)->assertJsonCount(1, 'data.expense_claims');
     }
 
+    public function test_the_office_totals_take_an_expense_off_only_once_it_is_approved(): void
+    {
+        $this->collect(440000, 'cash', 440000);
+        $first = $this->claim('cash_in_hand', 20000);
+        $second = $this->claim('cash_in_hand', 14000);
+        $admin = User::where('tenant_id', $this->tenant->id)->where('role', 'admin')->first();
+        $this->actingAsUser($admin);
+        $check = function (int $held) {
+            $row = collect($this->getJson('/api/v1/accounts/overview')->assertOk()->json('data.technicians'))->firstWhere('technician.id', $this->tech->id);
+            $this->assertSame($held, $row['cash_in_hand']);
+            $this->getJson('/api/v1/accounts/ledger?technician_id='.$this->tech->id)->assertOk()->assertJsonPath('data.cash_in_hand', $held);
+            $balances = $this->getJson('/api/v1/books/overview')->assertOk()->json('data.balances');
+            $this->assertSame($held, $balances['with_technicians']);
+            // None of it ever looks like cash in the office.
+            $this->assertSame(0, $balances['cash']);
+            $this->getJson('/api/v1/books/register?from='.$this->today().'&to='.$this->today())->assertOk()->assertJsonPath('data.cash_now.with_technicians', $held);
+        };
+
+        $check(440000);
+        $this->postJson("/api/v1/expense-claims/{$first}/approve")->assertOk();
+        $check(420000);
+        $this->postJson("/api/v1/expense-claims/{$second}/reject", ['note' => 'No bill'])->assertOk();
+        $check(420000);
+    }
+
+    public function test_a_waiting_expense_in_a_submitted_handover_stays_in_the_office_totals(): void
+    {
+        $this->collect(100000, 'cash', 100000);
+        $this->claim('cash_in_hand', 30000);
+        $this->actingAsUser($this->tech)->postJson('/api/v1/accounts/cash-close', ['date' => $this->today(), 'amount_confirmed' => 70000])
+            ->assertCreated()->assertJsonPath('data.expected_in_hand', 70000);
+        $this->actingAsUser($this->accountant)->getJson('/api/v1/accounts/ledger?technician_id='.$this->tech->id)->assertJsonPath('data.cash_in_hand', 100000);
+    }
+
     public function test_expenses_the_office_entered_for_the_technician_come_off_the_hand_over(): void
     {
         $this->collect(100000, 'cash', 100000);

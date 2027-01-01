@@ -163,7 +163,7 @@ class OfficeDayCloseService
             'date' => $date,
             'closed_through' => $through,
             'close' => $existing ? $this->present($existing, $latest) : null,
-            'with_technicians' => (int) array_sum($this->cash->cashInHandFor(User::inTenant()->technicians()->where('status', '!=', 'invited')->pluck('id'))),
+            'with_technicians' => (int) array_sum($this->cash->cashHeldFor(User::inTenant()->technicians()->where('status', '!=', 'invited')->pluck('id'))),
         ];
         if ($existing || ($through && $date <= $through) || $date > $this->today()) {
             return $base + ['can_close' => false, 'period_from' => null, 'previous' => null, 'needs_opening' => false, 'opening_cash' => null, 'flows' => null, 'expected_cash' => null];
@@ -196,7 +196,7 @@ class OfficeDayCloseService
         $today = $this->today();
         $preview = $this->preview($today);
         $staff = User::inTenant()->technicians()->where('status', '!=', 'invited')->orderBy('name')->get(['id', 'name']);
-        $holding = $this->cash->cashInHandFor($staff->pluck('id'));
+        $holding = $this->cash->cashHeldFor($staff->pluck('id'));
         $technicians = $staff->map(fn (User $t) => ['id' => $t->id, 'name' => $t->name, 'amount' => $holding[$t->id] ?? 0])
             ->filter(fn (array $row) => $row['amount'] !== 0)->values()->all();
 
